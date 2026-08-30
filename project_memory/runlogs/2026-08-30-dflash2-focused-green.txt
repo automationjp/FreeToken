@@ -1,0 +1,16 @@
+
+=================================== ERRORS ====================================
+____ ERROR collecting tests/scheduler/test_dflash2_vertical_integration.py ____
+ImportError while importing test module 'F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+C:\Users\syska\AppData\Local\Programs\Python\Python312\Lib\importlib\__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\scheduler\test_dflash2_vertical_integration.py:6: in <module>
+    import torch
+E   ModuleNotFoundError: No module named 'torch'
+=========================== short test summary info ===========================
+ERROR tests/scheduler/test_dflash2_vertical_integration.py
+!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.34s

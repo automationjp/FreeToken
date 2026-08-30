@@ -1,0 +1,373 @@
+FFFFFFFFFF                                                               [100%]
+=================================== FAILURES ===================================
+_________ test_cli_dflash2_configuration_reaches_engine_and_scheduler __________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x72a7ceb73d70>
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:27: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/server/args.py:10: in <module>
+    from freetoken.scheduler import SchedulerConfig
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+________ test_cli_target_only_defaults_do_not_require_or_enable_a_draft ________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x72a7be909d30>
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:61: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/server/args.py:10: in <module>
+    from freetoken.scheduler import SchedulerConfig
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+____________ test_cli_rejects_non_checkpoint_dflash2_block_sizes[1] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x72a7be90b200>
+block_size = '1'
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:77: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/server/args.py:10: in <module>
+    from freetoken.scheduler import SchedulerConfig
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+____________ test_cli_rejects_non_checkpoint_dflash2_block_sizes[7] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x72a7be6ec830>
+block_size = '7'
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:77: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/server/args.py:10: in <module>
+    from freetoken.scheduler import SchedulerConfig
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+____________ test_cli_rejects_non_checkpoint_dflash2_block_sizes[9] ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x72a7be6ec680>
+block_size = '9'
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:77: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/server/args.py:10: in <module>
+    from freetoken.scheduler import SchedulerConfig
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+______ test_block_size_eight_means_anchor_plus_seven_proposals_and_bonus _______
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:106: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+_____ test_partial_accept_keeps_replacement_separate_from_accepted_prefix ______
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:131: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+____ test_explicit_context_resource_is_request_local_trimmed_and_abortable _____
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:151: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+___ test_dflash2_transaction_replays_target_inputs_but_publishes_replacement ___
+
+>   ???
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:180: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/scheduler/__init__.py:1: in <module>
+    from .config import SchedulerConfig
+python/freetoken/scheduler/config.py:5: in <module>
+    from freetoken.engine import EngineConfig
+python/freetoken/engine/__init__.py:1: in <module>
+    from .config import EngineConfig
+python/freetoken/engine/config.py:9: in <module>
+    from freetoken.models.register import _load_attr, get_model_spec
+python/freetoken/models/__init__.py:1: in <module>
+    from .blocks import BaseLLMModel
+python/freetoken/models/blocks.py:6: in <module>
+    from freetoken.layers import (
+python/freetoken/layers/__init__.py:11: in <module>
+    from .moe import MoELayer, OffloadMoELayer, make_moe_layer
+python/freetoken/layers/moe.py:9: in <module>
+    from freetoken.moe.offload_cache import OffloadMoeCache
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    from __future__ import annotations
+    
+    import math
+    import os
+    from dataclasses import dataclass
+    from typing import Iterator
+    
+    import torch
+>   from flashlib.kernels.slot_cache import N_STATS, Stat
+E   ModuleNotFoundError: No module named 'flashlib'
+
+python/freetoken/moe/offload_cache.py:9: ModuleNotFoundError
+____ test_stats_surface_aggregate_dflash2_metrics_without_tokens_or_prompts ____
+
+>   ???
+E   AssertionError: assert None == {'draft_cycles': 2, 'drafted_token_count': 14, 'accepted_token_count': 9, 'fallback_count': 1, ...}
+
+F:\github\FreeToken\tests\scheduler\test_dflash2_vertical_integration.py:267: AssertionError
+=============================== warnings summary ===============================
+tests/scheduler/test_dflash2_vertical_integration.py::test_cli_dflash2_configuration_reaches_engine_and_scheduler
+  /opt/venv/lib/python3.12/site-packages/huggingface_hub/constants.py:299: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_cli_dflash2_configuration_reaches_engine_and_scheduler
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_cli_target_only_defaults_do_not_require_or_enable_a_draft
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_cli_rejects_non_checkpoint_dflash2_block_sizes[1]
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_cli_rejects_non_checkpoint_dflash2_block_sizes[7]
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_cli_rejects_non_checkpoint_dflash2_block_sizes[9]
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_block_size_eight_means_anchor_plus_seven_proposals_and_bonus
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_partial_accept_keeps_replacement_separate_from_accepted_prefix
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_explicit_context_resource_is_request_local_trimmed_and_abortable
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_dflash2_transaction_replays_target_inputs_but_publishes_replacement
+FAILED tests/scheduler/test_dflash2_vertical_integration.py::test_stats_surface_aggregate_dflash2_metrics_without_tokens_or_prompts
+10 failed, 1 warning in 18.54s

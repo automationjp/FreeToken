@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from freetoken.attention.base import HybridBackend
 from freetoken.core import Batch
 from freetoken.engine.graph import GraphRunner
 
@@ -45,3 +46,30 @@ def test_cuda_graph_decode_behavior_is_unchanged():
     batch = Batch(reqs=[SimpleNamespace()], phase="decode")
 
     assert runner.can_use_cuda_graph(batch)
+
+
+@pytest.mark.parametrize(
+    ("phase", "expected"),
+    [
+        ("prefill", "prefill"),
+        ("verify", "prefill"),
+        ("replay", "prefill"),
+        ("decode", "decode"),
+    ],
+)
+def test_hybrid_backend_routes_multitoken_phases_to_prefill(phase, expected):
+    calls = []
+
+    def backend(name):
+        return SimpleNamespace(
+            prepare_metadata=lambda _batch: calls.append((name, "prepare")),
+            forward=lambda *_args, **_kwargs: calls.append((name, "forward")),
+        )
+
+    hybrid = HybridBackend(backend("prefill"), backend("decode"))
+    batch = Batch(reqs=[], phase=phase)
+
+    hybrid.prepare_metadata(batch)
+    hybrid.forward(None, None, None, 0, batch)
+
+    assert calls == [(expected, "prepare"), (expected, "forward")]

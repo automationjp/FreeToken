@@ -206,6 +206,52 @@ def parse_args(
     )
 
     parser.add_argument(
+        "--speculative-algorithm",
+        choices=["none", "dflash2"],
+        default=ServerArgs.speculative_algorithm,
+        help=(
+            "Speculative decoding algorithm. 'none' is the default and preserves the "
+            "target-only engine path; 'dflash2' enables the eager DFlash2 vertical slice."
+        ),
+    )
+    parser.add_argument(
+        "--speculative-draft-model",
+        "--speculative-draft-model-path",
+        dest="speculative_draft_model_path",
+        default=ServerArgs.speculative_draft_model_path,
+        help="DFlash2 draft checkpoint path or Hugging Face repository.",
+    )
+    parser.add_argument(
+        "--speculative-draft-model-revision",
+        "--speculative-draft-revision",
+        dest="speculative_draft_model_revision",
+        default=ServerArgs.speculative_draft_model_revision,
+        help="Immutable DFlash2 draft checkpoint revision.",
+    )
+    parser.add_argument(
+        "--speculative-num-draft-tokens",
+        type=int,
+        choices=[8],
+        default=ServerArgs.speculative_num_draft_tokens,
+        help=(
+            "SGLang-compatible DFlash2 block size. The fixed value 8 means one anchor "
+            "plus seven proposals (not eight proposals)."
+        ),
+    )
+    parser.add_argument(
+        "--speculative-fallback-policy",
+        choices=["target_only", "raise"],
+        default=ServerArgs.speculative_fallback_policy,
+        help="Before-commit DFlash2 failure policy.",
+    )
+    parser.add_argument(
+        "--speculative-capacity-reserve",
+        type=int,
+        default=ServerArgs.speculative_capacity_reserve,
+        help="Extra target-KV token headroom required before starting a DFlash2 cycle.",
+    )
+
+    parser.add_argument(
         "--dtype",
         type=str,
         default="auto",
@@ -607,6 +653,13 @@ def parse_args(
 
     # Parse arguments
     kwargs = parser.parse_args(args).__dict__.copy()
+    if kwargs["speculative_capacity_reserve"] < 0:
+        parser.error("--speculative-capacity-reserve must be non-negative")
+    if kwargs["speculative_algorithm"] == "dflash2":
+        if not kwargs["speculative_draft_model_path"]:
+            parser.error("--speculative-draft-model is required for dflash2")
+        if not kwargs["speculative_draft_model_revision"]:
+            parser.error("--speculative-draft-model-revision is required for dflash2")
 
     # resolve some arguments
     run_shell |= kwargs.pop("shell_mode")

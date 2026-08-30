@@ -15,7 +15,15 @@ from freetoken.models import create_model, load_weight
 from freetoken.moe import create_moe_backend, is_offload_moe_backend
 from freetoken.moe.expert_banks import load_expert_banks
 from freetoken.moe.offload_cache import OffloadMoeCache, attach_offload_moe_cache
-from freetoken.utils import align_ceil, init_logger, is_sm90_family, is_sm100_family, mem_GB, torch_dtype
+from freetoken.utils import (
+    align_ceil,
+    cached_load_hf_config,
+    init_logger,
+    is_sm90_family,
+    is_sm100_family,
+    mem_GB,
+    torch_dtype,
+)
 
 from .config import EngineConfig
 from .graph import GraphRunner, get_free_memory
@@ -283,10 +291,26 @@ def _materialize_loaded_weight_state_dict(
     return state_dict
 
 
+def _load_dflash2_target_tokenizer(model_path: str):
+    """Load the target tokenizer used by both target and DFlash2 draft contracts."""
+    from freetoken import utils
+
+    return utils.load_tokenizer(model_path)
+
+
 class ForwardOutput(NamedTuple):
     next_tokens_gpu: torch.Tensor
     next_tokens_cpu: torch.Tensor
     copy_done_event: torch.cuda.Event
+
+
+class DFlash2PrefillForwardOutput(NamedTuple):
+    next_tokens_gpu: torch.Tensor
+    next_tokens_cpu: torch.Tensor
+    copy_done_event: torch.cuda.Event
+    captured_hidden: tuple[torch.Tensor, ...]
+    capture_positions: torch.Tensor
+    capture_lengths: tuple[int, ...]
 
 
 class Engine:
@@ -321,7 +345,15 @@ class Engine:
         with torch.device("meta"), torch_dtype(config.dtype):
             self.model = create_model(config.model_config)
         self.model.load_state_dict(self._load_weight_state_dict(config))
+        self.dflash2_draft_model = None
+        self.dflash2_draft_config = None
+        self.dflash2_draft_model_path = None
+        if config.dflash2_enabled:
+            self._init_dflash2_draft(config)
         post_weights_free = self._sync_get_memory()[0]
+        # Includes the separately-loaded draft weights. This measurement happens
+        # before MoE/KV/GDN allocation so every cache budget and later rebuild prices
+        # the draft model instead of treating its VRAM as unexplained headroom.
         self._weights_bytes = self._baseline_free - post_weights_free
         # Pool-budget baseline for the desktop cache sliders: free VRAM after the weights are
         # resident but before ANY runtime cache pool (MoE expert cache below, KV pages, GDN
@@ -418,6 +450,22 @@ class Engine:
             dummy_req=self.dummy_req,
             moe_offload_cache=self.moe_offload_cache,
         )
+        if config.dflash2_enabled:
+            from freetoken.engine.cache_budget import (
+                validate_dflash2_runtime_headroom,
+            )
+
+            runtime_free = self._sync_get_memory()[0]
+            spare = validate_dflash2_runtime_headroom(
+                baseline_free=init_free_memory,
+                runtime_free=runtime_free,
+            )
+            logger.info_rank0(
+                "DFlash2 runtime memory admission passed: %.2f GiB free, "
+                "%.2f GiB above the 10%% headroom floor",
+                runtime_free / (1 << 30),
+                spare / (1 << 30),
+            )
         if config.attention_backend.split(",")[0] == "triton":
             # Prefill runs on the first comma part; warm its autotune cache.
             self._warmup_prefill()
@@ -464,6 +512,68 @@ class Engine:
                 include_moe_experts=not is_offload_moe_backend(config.moe_backend),
             ),
             device=self.device,
+        )
+
+    def _init_dflash2_draft(self, config: EngineConfig) -> None:
+        """Resolve, validate, instantiate, and load the separate draft checkpoint."""
+        import re
+
+        from freetoken.models.dflash2.config import DFlash2Config, parse_config
+
+        draft_path = config.speculative_draft_model_path
+        revision = config.speculative_draft_model_revision
+        assert draft_path is not None and revision is not None
+        if config.speculative_num_draft_tokens != 8:
+            raise ValueError(
+                "DFlash2 uses a fixed block size 8 (one anchor plus seven proposals)"
+            )
+        if config.tp_info.size != 1:
+            raise ValueError("the eager DFlash2 vertical slice currently requires TP size 1")
+        if config.dtype != torch.bfloat16:
+            raise ValueError("the pinned DFlash2 checkpoint requires a bfloat16 target")
+        if re.fullmatch(r"[0-9a-fA-F]{40}", revision) is None:
+            raise ValueError(
+                "DFlash2 draft revision must be an immutable 40-character commit SHA"
+            )
+        if os.path.isdir(draft_path):
+            resolved_path = draft_path
+        else:
+            from huggingface_hub import snapshot_download
+
+            resolved_path = snapshot_download(
+                repo_id=draft_path,
+                revision=revision,
+                allow_patterns=["*.json", "*.safetensors", "*.bin"],
+            )
+
+        draft_hf_config = cached_load_hf_config(resolved_path)
+        tokenizer_config = _load_dflash2_target_tokenizer(config.model_path)
+        algorithm_config = DFlash2Config.from_hf_config(
+            draft_hf_config,
+            target_hf_config=config.hf_config,
+            tokenizer_config=tokenizer_config,
+        )
+        draft_model_config = parse_config(draft_hf_config)
+        with torch.device("meta"), torch_dtype(config.dtype):
+            draft_model = create_model(draft_model_config)
+        model_state = draft_model.state_dict()
+        if config.use_dummy_weight:
+            state_dict = _make_dummy_weight_state_dict(model_state, device=self.device)
+        else:
+            state_dict = _materialize_loaded_weight_state_dict(
+                model_state,
+                load_weight(resolved_path, self.device, include_moe_experts=True),
+                device=self.device,
+            )
+        draft_model.load_state_dict(state_dict)
+        self.dflash2_draft_model = draft_model
+        self.dflash2_draft_config = algorithm_config
+        self.dflash2_draft_model_path = resolved_path
+        logger.info_rank0(
+            "Loaded DFlash2 draft model from %s at revision %s "
+            "(block_size=8: anchor=1, proposals=7)",
+            draft_path,
+            revision,
         )
 
     def _resolve_auto_moe_cache_size(self, config: EngineConfig, banks) -> tuple[int, int, bool]:
@@ -862,8 +972,20 @@ class Engine:
 
     def forward_batch(self, batch: Batch, args: BatchSamplingArgs) -> ForwardOutput:
         assert torch.cuda.current_stream() == self.stream
+        captured_hidden = None
+        capture_positions = None
+        capture_lengths = None
         with self.ctx.forward_batch(batch):
-            if self.graph_runner.can_use_cuda_graph(batch):
+            if self.dflash2_draft_model is not None and batch.is_prefill:
+                capture_lengths = tuple(req.extend_len for req in batch.reqs)
+                capture_positions = batch.positions.detach().clone()
+                logits, captured_hidden = self.model.forward_with_hidden_capture(
+                    layer_ids=self.dflash2_draft_config.target_layer_ids
+                )
+            elif (
+                not getattr(batch, "disable_cuda_graph", False)
+                and self.graph_runner.can_use_cuda_graph(batch)
+            ):
                 logits = self.graph_runner.replay(batch)
             else:
                 logits = self.model.forward()
@@ -880,7 +1002,33 @@ class Engine:
         next_tokens_cpu = next_tokens_gpu.to("cpu", non_blocking=True)
         copy_done_event = torch.cuda.Event()
         copy_done_event.record(self.stream)
+        if captured_hidden is not None:
+            return DFlash2PrefillForwardOutput(
+                next_tokens_gpu,
+                next_tokens_cpu,
+                copy_done_event,
+                tuple(captured_hidden),
+                capture_positions,
+                capture_lengths,
+            )
         return ForwardOutput(next_tokens_gpu, next_tokens_cpu, copy_done_event)
+
+    def forward_dflash2_target(
+        self,
+        batch: Batch,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+        """Run an eager multi-token target verify/replay without sampling or length mutation."""
+        if self.dflash2_draft_model is None:
+            raise RuntimeError("DFlash2 target forward called while the feature is disabled")
+        if batch.phase not in ("verify", "replay"):
+            raise ValueError(f"expected a verify/replay batch, got {batch.phase!r}")
+        with self.ctx.forward_batch(batch):
+            logits, captured = self.model.forward_with_hidden_capture(
+                layer_ids=self.dflash2_draft_config.target_layer_ids
+            )
+        if self.cpu_moe_executor is not None:
+            self.cpu_moe_executor.raise_if_unhealthy()
+        return logits, tuple(captured)
 
     @torch.inference_mode()
     def _warmup_prefill(self) -> None:

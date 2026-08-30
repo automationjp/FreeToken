@@ -5,7 +5,33 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from freetoken.engine.cache_budget import expert_bytes_per_slot, plan_cache_budget, resolve_moe_cache_auto
+from freetoken.engine.cache_budget import (
+    expert_bytes_per_slot,
+    plan_cache_budget,
+    resolve_moe_cache_auto,
+    validate_dflash2_runtime_headroom,
+)
+
+
+def test_dflash2_runtime_headroom_includes_resident_runtime_allocations():
+    gib = 1 << 30
+
+    spare = validate_dflash2_runtime_headroom(
+        baseline_free=96 * gib,
+        runtime_free=18 * gib,
+    )
+
+    assert spare == 18 * gib - int(96 * gib * 0.10)
+
+
+def test_dflash2_runtime_headroom_fails_closed_below_ten_percent():
+    gib = 1 << 30
+
+    with pytest.raises(RuntimeError, match="below the production floor"):
+        validate_dflash2_runtime_headroom(
+            baseline_free=96 * gib,
+            runtime_free=9 * gib,
+        )
 
 
 def test_moe_priority_fills_experts_up_to_total():

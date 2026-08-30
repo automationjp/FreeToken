@@ -91,6 +91,52 @@ def test_parse_dflash2_config_pins_published_qwen38_contract():
     assert model_config.dflash2_args == args
 
 
+def test_dflash2_accepts_target_tokenizer_with_added_vocabulary():
+    from freetoken.models.dflash2.config import DFlash2Config
+
+    class TargetTokenizer:
+        vocab_size = 248044
+        model_max_length = 262144
+        added_tokens_decoder = {
+            248070: SimpleNamespace(content="<|audio_start|>", special=True)
+        }
+
+        def __len__(self):
+            # Qwen3.8 pads the model/logit vocabulary to 248320 while the
+            # tokenizer's effective ID range ends at 248076.
+            return 248077
+
+    args = DFlash2Config.from_hf_config(
+        draft_hf_config(),
+        target_hf_config=target_hf_config(),
+        tokenizer_config=TargetTokenizer(),
+    )
+
+    assert args.vocab_size == 248320
+    assert args.mask_token_id == 248070
+
+
+def test_dflash2_rejects_target_tokenizer_larger_than_model_vocabulary():
+    from freetoken.models.dflash2.config import DFlash2Config
+
+    class TargetTokenizer:
+        vocab_size = 248044
+        model_max_length = 262144
+        added_tokens_decoder = {
+            248070: SimpleNamespace(content="<|audio_start|>", special=True)
+        }
+
+        def __len__(self):
+            return 248321
+
+    with pytest.raises(ValueError, match="effective vocab_size exceeds"):
+        DFlash2Config.from_hf_config(
+            draft_hf_config(),
+            target_hf_config=target_hf_config(),
+            tokenizer_config=TargetTokenizer(),
+        )
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

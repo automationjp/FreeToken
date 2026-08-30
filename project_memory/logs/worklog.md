@@ -71,3 +71,72 @@
   `project_memory/audit/reports/2026-08-30-dflash2-model-integration-audit.md`.
 - Remaining work: optimized GPU KV insertion/paged-SWA attention, TP global target-head top-k,
   CUDA graph adapter, and production scheduler/CLI connection. No commit or push was performed.
+
+## 2026-08-30 — loop 4 DFlash2 eager serving vertical slice
+- INIT command: PowerShell environment, `git status --short`, repository/branch/HEAD, and
+  ancestry of `33dba60` were checked. HEAD is exactly
+  `33dba608490daca73e63dc65ce940806dfe54cb2` on `feature/dflash2-qwen38`; the worktree was
+  clean before this loop. Log:
+  `project_memory/runlogs/2026-08-30-dflash2-vertical-init.log`.
+- do_not_touch was loaded before editing. Existing DFlash2 model/reference/verification files
+  remain protected; this loop will consume them through production engine/scheduler adapters.
+- Integration RED added at `tests/scheduler/test_dflash2_vertical_integration.py` and executed
+  with `$env:PYTHONPATH='python'; py -3.11 -m pytest -q
+  tests/scheduler/test_dflash2_vertical_integration.py`.
+- RED result: 1 failed for the intended missing production connection:
+  `ft serve` rejected `--speculative-algorithm`, draft model/revision, block size, fallback,
+  and capacity-reserve arguments as unrecognized. Log:
+  `project_memory/runlogs/2026-08-30-dflash2-vertical-red.log`.
+- Completion target: connect a default-off, eager DFlash2 path through ServerArgs → Engine →
+  Scheduler → Detokenize/OpenAI, with anchor+7 off-by-one coverage, concrete request-local
+  context transactions, safe fallback/fail-closed behavior, and aggregate metrics.
+- Planned validation: focused DFlash2 unit/integration tests; existing engine/scheduler/server
+  regressions; non-slow/non-weight pytest where locally viable; compileall; `git diff --check`.
+- TODO: implement the minimum production adapters, then execute GREEN and audits. Do not commit
+  or push.
+
+## 2026-08-30 — loop 4 DFlash2 vertical slice GREEN/audit
+- Implemented default-off CLI/config propagation and enabled-only draft checkpoint loading.
+  Startup requires block size 8, TP=1, BF16, an immutable 40-character draft SHA, and the
+  existing draft/target/tokenizer checkpoint contract. Draft allocation is measured before
+  KV sizing; disabled serving has no DFlash2 runtime import/model allocation.
+- Connected prefill hidden capture to a concrete request-local last-2048 context resource.
+  Decode now executes sequential eager DRAFT -> VERIFY -> optional restore/replay -> PUBLISH,
+  with target KV out-locations owned by the same transaction that the target forward writes.
+- Added explicit speculative request commit semantics: the published block contains accepted
+  proposals plus the verifier replacement/bonus while target state ends at that final token's
+  predecessor. The scheduler emits each committed token as a separate DetokenizeMsg, preserving
+  existing OpenAI stream/non-stream usage, EOS, stop, and max-token accounting.
+- Added capacity/runtime target-only fallback, cancellation cleanup, active transaction cache
+  guards, post-adoption fail-closed behavior, DFlash2-only overlap/graph serialization, and
+  aggregate `/v1/stats` metrics without request IDs/prompts/token values.
+- Focused/compatibility GREEN command (FreeToken Docker image with ephemeral pytest):
+  `python -m pytest tests/scheduler/test_dflash2_vertical_integration.py
+  tests/scheduler/test_abort_inflight_prefill.py tests/scheduler/test_cache_rebuild.py -q`.
+  Result: 24 passed. Log:
+  `project_memory/runlogs/2026-08-30-dflash2-focused-green-freetoken-image.txt`.
+- Environment observation: host Python had no Torch, and the SGLang oracle image lacked the
+  FreeToken `flashlib` dependency; those failed setup attempts are retained in
+  `project_memory/runlogs/2026-08-30-dflash2-focused-green.txt` and
+  `project_memory/runlogs/2026-08-30-dflash2-focused-green-docker.txt`. The FreeToken image
+  supplied Torch/flashlib and was used for authoritative GREEN runs.
+- DFlash2/model/server regression command: `python -m pytest tests/speculative
+  tests/scheduler/test_dflash2_serving.py tests/scheduler/test_speculative_transaction.py
+  tests/scheduler/test_transactional_req.py tests/scheduler/test_dflash2_vertical_integration.py
+  tests/server/test_message_wire.py tests/server/test_openai_api.py -q`.
+  Result: 146 passed. Log:
+  `project_memory/runlogs/2026-08-30-dflash2-regression-green.txt`.
+- Full requested marker run initially found eight compatibility failures fixed in this loop plus
+  two unrelated MuseGlimmer `sgl_kernel` failures caused by the non-GPU container. Re-run with
+  only that GPU-only file excluded: 1208 passed, 162 skipped, 13 deselected. Logs:
+  `project_memory/runlogs/2026-08-30-dflash2-nonslow-regression.txt` and
+  `project_memory/runlogs/2026-08-30-dflash2-nonslow-regression-no-gpu-only.txt`.
+- Transaction audit: 48 passed. Compileall: PASS. `git diff --check`: PASS. Evidence:
+  `project_memory/runlogs/2026-08-30-dflash2-transaction-audit.txt`,
+  `project_memory/runlogs/2026-08-30-dflash2-compileall.txt`,
+  `project_memory/runlogs/2026-08-30-dflash2-vertical-diff-check.txt`.
+- Audit report: `project_memory/audit/reports/2026-08-30-dflash2-vertical-runtime-audit.md`.
+- TODO/blockers: run real target+draft checkpoint startup in an image containing this patch;
+  observe draft VRAM/KV budget; validate generated output and acceptance metrics on GPU. TP>1
+  target-head candidate scoring and optimized paged draft context remain out of this eager slice.
+- Commit/push: not performed.

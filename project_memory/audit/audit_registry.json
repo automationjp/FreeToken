@@ -71,6 +71,21 @@
         "project_memory/runlogs/2026-08-30-dflash2-serving-diff-check.log"
       ],
       "autofix": null
+    },
+    {
+      "id": "audit.tests.dflash2_vertical_runtime",
+      "description": "CLI, eager runtime, anchor+7 verification, replacement/bonus publication, rollback, fallback, and stats wiring pass.",
+      "when": ["post_change"],
+      "severity": "blocker",
+      "command": "$env:PYTHONPATH='python'; python -m pytest -q tests/scheduler/test_dflash2_vertical_integration.py",
+      "expect": {"exit_code": 0},
+      "artifacts": [
+        "project_memory/runlogs/2026-08-30-dflash2-focused-green-freetoken-image.txt",
+        "project_memory/runlogs/2026-08-30-dflash2-transaction-audit.txt",
+        "project_memory/runlogs/2026-08-30-dflash2-regression-green.txt",
+        "project_memory/runlogs/2026-08-30-dflash2-nonslow-regression-no-gpu-only.txt"
+      ],
+      "autofix": null
     }
   ]
 }

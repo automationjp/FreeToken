@@ -1,0 +1,845 @@
+
+[notice] A new release of pip is available: 25.0.1 -> 26.2.1
+[notice] To update, run: pip3 install --upgrade pip
+........................................................................ [  5%]
+..............................................................ssssssssss [ 10%]
+sssssssssssssssssssssssssssss............ss.ssss.....sssssssssssssssssss [ 15%]
+s.........ss............................................................ [ 20%]
+...................................s.................................... [ 26%]
+............................ssss........................................ [ 31%]
+.......................................s.sssssss........................ [ 36%]
+....F..Fsssssssssssssssssssssssssssssssssssssssssssssssssssssssssss..sss [ 41%]
+ssssss.sss........s..s....sssssFFFFF..............F..................... [ 47%]
+........................................................................ [ 52%]
+........................................................................ [ 57%]
+........................................................................ [ 62%]
+........................................................................ [ 67%]
+........................................................................ [ 73%]
+........................................FF.............................. [ 78%]
+........................................................................ [ 83%]
+........................................................................ [ 88%]
+........................................................................ [ 94%]
+........................................................................ [ 99%]
+..........                                                               [100%]
+=================================== FAILURES ===================================
+_______________ test_iter_weights_bf16_matches_model_state_dict ________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_iter_weights_bf16_matches0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7b8f40585070>
+
+    def test_iter_weights_bf16_matches_model_state_dict(tmp_path, monkeypatch):
+        """The BF16 loader must produce exactly the model's state-dict keys with the
+        right shapes (rename + qkvg / gate_up fusion, vision dropped, norms raw)."""
+        import torch
+    
+        from freetoken.distributed import set_tp_info, try_get_tp_info
+    
+        if try_get_tp_info() is None:
+            set_tp_info(rank=0, size=1)
+        from freetoken.models.muse_glimmer.model import MuseGlimmerForCausalLM
+        from freetoken.models.muse_glimmer.weight import iter_weights
+    
+        hf = _hf_config(num_layers=4)
+        tensors = _bf16_checkpoint_tensors(hf)
+        _write_shards(tmp_path, {"model-00001-of-00001.safetensors": tensors})
+        import freetoken.models.muse_glimmer.weight as w
+    
+        monkeypatch.setattr(w, "cached_load_hf_config", lambda _p: hf)
+    
+        loaded = dict(
+            iter_weights(str(tmp_path), torch.device("cpu"), include_moe_experts=False, include_non_moe=True)
+        )
+>       model = MuseGlimmerForCausalLM(parse_config(hf))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/models/test_muse_glimmer.py:294: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/models/muse_glimmer/model.py:111: in __init__
+    self.model = MuseGlimmerModel(config)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^
+python/freetoken/models/muse_glimmer/model.py:92: in __init__
+    self.embed_norm = GemmaRMSNorm(
+python/freetoken/layers/norm.py:39: in __init__
+    from sgl_kernel import fused_add_rmsnorm, rmsnorm
+/opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/__init__.py:19: in <module>
+    common_ops = _load_architecture_specific_ops()
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _load_architecture_specific_ops():
+        """Load the appropriate common_ops library based on GPU architecture."""
+        compute_capability = _get_compute_capability()
+        logger.debug(
+            f"[sgl_kernel] GPU Detection: compute_capability = {compute_capability}"
+        )
+    
+        # Get the directory where sgl_kernel is installed
+        sgl_kernel_dir = Path(__file__).parent
+        logger.debug(f"[sgl_kernel] sgl_kernel directory: {sgl_kernel_dir}")
+    
+        # Determine which version to load based on GPU architecture
+        if compute_capability == 90:
+            ops_subdir = "sm90"
+            variant_name = "SM90 (Hopper/H100 with fast math optimization)"
+        elif compute_capability is not None:
+            ops_subdir = "sm100"
+            variant_name = f"SM{compute_capability} (precise math for compatibility)"
+        else:
+            ops_subdir = "sm100"
+            variant_name = "CPU/No GPU detected (using precise math)"
+    
+        # Look for the compiled module with any valid extension
+    
+        ops_pattern = str(sgl_kernel_dir / ops_subdir / "common_ops.*")
+        raw_matching_files = glob.glob(ops_pattern)
+        matching_files = _filter_compiled_extensions(raw_matching_files)
+    
+        logger.debug(f"[sgl_kernel] Attempting to load {variant_name}")
+        logger.debug(f"[sgl_kernel] Looking for library matching pattern: {ops_pattern}")
+        logger.debug(f"[sgl_kernel] Found files: {raw_matching_files}")
+        logger.debug(f"[sgl_kernel] Prioritized files: {matching_files}")
+    
+        previous_import_errors: List[Exception] = []
+    
+        # Try to load from the architecture-specific directory
+        if matching_files:
+            ops_path = Path(matching_files[0])  # Use the first prioritized file
+            logger.debug(f"[sgl_kernel] Found architecture-specific library: {ops_path}")
+            try:
+                # Load the module from specific path using importlib
+                spec = importlib.util.spec_from_file_location("common_ops", str(ops_path))
+                if spec is None:
+                    raise ImportError(f"Could not create module spec for {ops_path}")
+    
+                common_ops = importlib.util.module_from_spec(spec)
+                if spec.loader is None:
+                    raise ImportError(f"Module spec has no loader for {ops_path}")
+    
+                logger.debug(f"[sgl_kernel] Loading module from {ops_path}...")
+                spec.loader.exec_module(common_ops)
+                logger.debug(f"[sgl_kernel] ✓ Successfully loaded {variant_name}")
+                logger.debug(f"[sgl_kernel] ✓ Module file: {common_ops.__file__}")
+                return common_ops
+    
+            except Exception as e:
+                previous_import_errors.append(e)
+                logger.debug(
+                    f"[sgl_kernel] ✗ Failed to load from {ops_path}: {type(e).__name__}: {e}"
+                )
+                # Continue to fallback
+        else:
+            logger.debug(
+                f"[sgl_kernel] ✗ Architecture-specific library not found matching pattern: {ops_pattern}"
+            )
+    
+        # Try alternative directory (in case installation structure differs)
+        alt_pattern = str(sgl_kernel_dir / "common_ops.*")
+        raw_alt_files = glob.glob(alt_pattern)
+        alt_matching_files = _filter_compiled_extensions(raw_alt_files)
+        logger.debug(f"[sgl_kernel] Attempting fallback: looking for pattern {alt_pattern}")
+        logger.debug(f"[sgl_kernel] Found fallback files: {raw_alt_files}")
+        logger.debug(f"[sgl_kernel] Prioritized fallback files: {alt_matching_files}")
+    
+        if alt_matching_files:
+            alt_path = Path(alt_matching_files[0])  # Use the first prioritized file
+            logger.debug(f"[sgl_kernel] Found fallback library: {alt_path}")
+            try:
+                spec = importlib.util.spec_from_file_location("common_ops", str(alt_path))
+                if spec is None:
+                    raise ImportError(f"Could not create module spec for {alt_path}")
+    
+                common_ops = importlib.util.module_from_spec(spec)
+                if spec.loader is None:
+                    raise ImportError(f"Module spec has no loader for {alt_path}")
+    
+                logger.debug(f"[sgl_kernel] Loading fallback module from {alt_path}...")
+                spec.loader.exec_module(common_ops)
+                logger.debug(f"[sgl_kernel] ✓ Successfully loaded fallback library")
+                logger.debug(f"[sgl_kernel] ✓ Module file: {common_ops.__file__}")
+                return common_ops
+    
+            except Exception as e:
+                previous_import_errors.append(e)
+                logger.debug(
+                    f"[sgl_kernel] ✗ Failed to load fallback from {alt_path}: {type(e).__name__}: {e}"
+                )
+        else:
+            logger.debug(
+                f"[sgl_kernel] ✗ Fallback library not found matching pattern: {alt_pattern}"
+            )
+    
+        # Final attempt: try standard Python import (for backward compatibility)
+        logger.debug(
+            f"[sgl_kernel] Final attempt: trying standard Python import 'common_ops'"
+        )
+        try:
+            import common_ops
+    
+            logger.debug(f"[sgl_kernel] ✓ Successfully imported via standard Python import")
+            logger.debug(f"[sgl_kernel] ✓ Module file: {common_ops.__file__}")
+            return common_ops
+        except ImportError as e:
+            previous_import_errors.append(e)
+            logger.debug(f"[sgl_kernel] ✗ Standard Python import failed: {e}")
+    
+        attempt_error_msg = "\n".join(
+            f"- {type(err).__name__}: {err}" for err in previous_import_errors
+        )
+    
+        # All attempts failed
+        cuda_version = torch.version.cuda
+        if cuda_version and cuda_version.startswith("12"):
+            install_hint = (
+                "pip install sglang-kernel --index-url https://docs.sglang.ai/whl/cu129/"
+            )
+        else:
+            install_hint = "pip install --upgrade sglang-kernel"
+    
+        error_msg = f"""
+    [sgl_kernel] CRITICAL: Could not load any common_ops library!
+    
+    Attempted locations:
+    1. Architecture-specific pattern: {ops_pattern} - found files: {matching_files}
+    2. Fallback pattern: {alt_pattern} - found files: {alt_matching_files}
+    3. Standard Python import: common_ops - failed
+    
+    GPU Info:
+    - Compute capability: {compute_capability}
+    - Expected variant: {variant_name}
+    - CUDA version: {cuda_version}
+    
+    Please ensure sgl_kernel is properly installed with:
+    {install_hint}
+    
+    Error details from previous import attempts:
+    {attempt_error_msg}
+    """
+        logger.debug(error_msg)
+>       raise ImportError(error_msg)
+E       ImportError: 
+E       [sgl_kernel] CRITICAL: Could not load any common_ops library!
+E       
+E       Attempted locations:
+E       1. Architecture-specific pattern: /opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/sm100/common_ops.* - found files: ['/opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/sm100/common_ops.abi3.so']
+E       2. Fallback pattern: /opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/common_ops.* - found files: []
+E       3. Standard Python import: common_ops - failed
+E       
+E       GPU Info:
+E       - Compute capability: None
+E       - Expected variant: CPU/No GPU detected (using precise math)
+E       - CUDA version: 13.0
+E       
+E       Please ensure sgl_kernel is properly installed with:
+E       pip install --upgrade sglang-kernel
+E       
+E       Error details from previous import attempts:
+E       - ImportError: libcuda.so.1: cannot open shared object file: No such file or directory
+E       - ModuleNotFoundError: No module named 'common_ops'
+
+/opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/load_utils.py:197: ImportError
+----------------------------- Captured stderr call -----------------------------
+
+Loading weights:   0%|          | 0/1 [00:00<?, ?it/s]
+Loading weights: 100%|██████████| 1/1 [00:03<00:00,  3.81s/it]
+Loading weights: 100%|██████████| 1/1 [00:03<00:00,  3.81s/it]
+__________________ test_model_state_dict_matches_loader_keys ___________________
+
+    def test_model_state_dict_matches_loader_keys():
+        import torch
+    
+        from freetoken.distributed import set_tp_info, try_get_tp_info
+    
+        if try_get_tp_info() is None:
+            set_tp_info(rank=0, size=1)
+        from freetoken.models.muse_glimmer.model import MuseGlimmerForCausalLM
+    
+        cfg = parse_config(_hf_config(num_layers=4))
+>       model = MuseGlimmerForCausalLM(cfg)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/models/test_muse_glimmer.py:424: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/models/muse_glimmer/model.py:111: in __init__
+    self.model = MuseGlimmerModel(config)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^
+python/freetoken/models/muse_glimmer/model.py:92: in __init__
+    self.embed_norm = GemmaRMSNorm(
+python/freetoken/layers/norm.py:39: in __init__
+    from sgl_kernel import fused_add_rmsnorm, rmsnorm
+/opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/__init__.py:19: in <module>
+    common_ops = _load_architecture_specific_ops()
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _load_architecture_specific_ops():
+        """Load the appropriate common_ops library based on GPU architecture."""
+        compute_capability = _get_compute_capability()
+        logger.debug(
+            f"[sgl_kernel] GPU Detection: compute_capability = {compute_capability}"
+        )
+    
+        # Get the directory where sgl_kernel is installed
+        sgl_kernel_dir = Path(__file__).parent
+        logger.debug(f"[sgl_kernel] sgl_kernel directory: {sgl_kernel_dir}")
+    
+        # Determine which version to load based on GPU architecture
+        if compute_capability == 90:
+            ops_subdir = "sm90"
+            variant_name = "SM90 (Hopper/H100 with fast math optimization)"
+        elif compute_capability is not None:
+            ops_subdir = "sm100"
+            variant_name = f"SM{compute_capability} (precise math for compatibility)"
+        else:
+            ops_subdir = "sm100"
+            variant_name = "CPU/No GPU detected (using precise math)"
+    
+        # Look for the compiled module with any valid extension
+    
+        ops_pattern = str(sgl_kernel_dir / ops_subdir / "common_ops.*")
+        raw_matching_files = glob.glob(ops_pattern)
+        matching_files = _filter_compiled_extensions(raw_matching_files)
+    
+        logger.debug(f"[sgl_kernel] Attempting to load {variant_name}")
+        logger.debug(f"[sgl_kernel] Looking for library matching pattern: {ops_pattern}")
+        logger.debug(f"[sgl_kernel] Found files: {raw_matching_files}")
+        logger.debug(f"[sgl_kernel] Prioritized files: {matching_files}")
+    
+        previous_import_errors: List[Exception] = []
+    
+        # Try to load from the architecture-specific directory
+        if matching_files:
+            ops_path = Path(matching_files[0])  # Use the first prioritized file
+            logger.debug(f"[sgl_kernel] Found architecture-specific library: {ops_path}")
+            try:
+                # Load the module from specific path using importlib
+                spec = importlib.util.spec_from_file_location("common_ops", str(ops_path))
+                if spec is None:
+                    raise ImportError(f"Could not create module spec for {ops_path}")
+    
+                common_ops = importlib.util.module_from_spec(spec)
+                if spec.loader is None:
+                    raise ImportError(f"Module spec has no loader for {ops_path}")
+    
+                logger.debug(f"[sgl_kernel] Loading module from {ops_path}...")
+                spec.loader.exec_module(common_ops)
+                logger.debug(f"[sgl_kernel] ✓ Successfully loaded {variant_name}")
+                logger.debug(f"[sgl_kernel] ✓ Module file: {common_ops.__file__}")
+                return common_ops
+    
+            except Exception as e:
+                previous_import_errors.append(e)
+                logger.debug(
+                    f"[sgl_kernel] ✗ Failed to load from {ops_path}: {type(e).__name__}: {e}"
+                )
+                # Continue to fallback
+        else:
+            logger.debug(
+                f"[sgl_kernel] ✗ Architecture-specific library not found matching pattern: {ops_pattern}"
+            )
+    
+        # Try alternative directory (in case installation structure differs)
+        alt_pattern = str(sgl_kernel_dir / "common_ops.*")
+        raw_alt_files = glob.glob(alt_pattern)
+        alt_matching_files = _filter_compiled_extensions(raw_alt_files)
+        logger.debug(f"[sgl_kernel] Attempting fallback: looking for pattern {alt_pattern}")
+        logger.debug(f"[sgl_kernel] Found fallback files: {raw_alt_files}")
+        logger.debug(f"[sgl_kernel] Prioritized fallback files: {alt_matching_files}")
+    
+        if alt_matching_files:
+            alt_path = Path(alt_matching_files[0])  # Use the first prioritized file
+            logger.debug(f"[sgl_kernel] Found fallback library: {alt_path}")
+            try:
+                spec = importlib.util.spec_from_file_location("common_ops", str(alt_path))
+                if spec is None:
+                    raise ImportError(f"Could not create module spec for {alt_path}")
+    
+                common_ops = importlib.util.module_from_spec(spec)
+                if spec.loader is None:
+                    raise ImportError(f"Module spec has no loader for {alt_path}")
+    
+                logger.debug(f"[sgl_kernel] Loading fallback module from {alt_path}...")
+                spec.loader.exec_module(common_ops)
+                logger.debug(f"[sgl_kernel] ✓ Successfully loaded fallback library")
+                logger.debug(f"[sgl_kernel] ✓ Module file: {common_ops.__file__}")
+                return common_ops
+    
+            except Exception as e:
+                previous_import_errors.append(e)
+                logger.debug(
+                    f"[sgl_kernel] ✗ Failed to load fallback from {alt_path}: {type(e).__name__}: {e}"
+                )
+        else:
+            logger.debug(
+                f"[sgl_kernel] ✗ Fallback library not found matching pattern: {alt_pattern}"
+            )
+    
+        # Final attempt: try standard Python import (for backward compatibility)
+        logger.debug(
+            f"[sgl_kernel] Final attempt: trying standard Python import 'common_ops'"
+        )
+        try:
+            import common_ops
+    
+            logger.debug(f"[sgl_kernel] ✓ Successfully imported via standard Python import")
+            logger.debug(f"[sgl_kernel] ✓ Module file: {common_ops.__file__}")
+            return common_ops
+        except ImportError as e:
+            previous_import_errors.append(e)
+            logger.debug(f"[sgl_kernel] ✗ Standard Python import failed: {e}")
+    
+        attempt_error_msg = "\n".join(
+            f"- {type(err).__name__}: {err}" for err in previous_import_errors
+        )
+    
+        # All attempts failed
+        cuda_version = torch.version.cuda
+        if cuda_version and cuda_version.startswith("12"):
+            install_hint = (
+                "pip install sglang-kernel --index-url https://docs.sglang.ai/whl/cu129/"
+            )
+        else:
+            install_hint = "pip install --upgrade sglang-kernel"
+    
+        error_msg = f"""
+    [sgl_kernel] CRITICAL: Could not load any common_ops library!
+    
+    Attempted locations:
+    1. Architecture-specific pattern: {ops_pattern} - found files: {matching_files}
+    2. Fallback pattern: {alt_pattern} - found files: {alt_matching_files}
+    3. Standard Python import: common_ops - failed
+    
+    GPU Info:
+    - Compute capability: {compute_capability}
+    - Expected variant: {variant_name}
+    - CUDA version: {cuda_version}
+    
+    Please ensure sgl_kernel is properly installed with:
+    {install_hint}
+    
+    Error details from previous import attempts:
+    {attempt_error_msg}
+    """
+        logger.debug(error_msg)
+>       raise ImportError(error_msg)
+E       ImportError: 
+E       [sgl_kernel] CRITICAL: Could not load any common_ops library!
+E       
+E       Attempted locations:
+E       1. Architecture-specific pattern: /opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/sm100/common_ops.* - found files: ['/opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/sm100/common_ops.abi3.so']
+E       2. Fallback pattern: /opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/common_ops.* - found files: []
+E       3. Standard Python import: common_ops - failed
+E       
+E       GPU Info:
+E       - Compute capability: None
+E       - Expected variant: CPU/No GPU detected (using precise math)
+E       - CUDA version: 13.0
+E       
+E       Please ensure sgl_kernel is properly installed with:
+E       pip install --upgrade sglang-kernel
+E       
+E       Error details from previous import attempts:
+E       - ImportError: libcuda.so.1: cannot open shared object file: No such file or directory
+E       - ModuleNotFoundError: No module named 'common_ops'
+
+/opt/freetoken/venv/lib/python3.12/site-packages/sgl_kernel/load_utils.py:197: ImportError
+______________ test_abort_inflight_final_chunk_marks_then_drains _______________
+
+    def test_abort_inflight_final_chunk_marks_then_drains():
+        """Abort while the final prefill chunk (plain Req, already in running_reqs) is in
+        flight: the handler only marks; the same iteration's drain frees exactly once."""
+        pool, cm, tm, dm, _pm, sent, stub = _setup()
+        req = _launch_req(pool, cm, tm, torch.arange(1, 13, dtype=torch.int32),
+                          track_seqlen=8)
+        batch = Batch(reqs=[req], phase="prefill")
+        dm.filter_reqs(batch.reqs)                  # _forward: joins running_reqs at launch
+        stub._last_data = _as_last_data(batch)      # overlap_loop exposes the un-drained batch
+    
+        Scheduler._process_one_msg(stub, AbortBackendMsg(uid=UID))
+        assert req.aborted and req.table_idx != -1  # marked, NOT freed under the forward
+        assert req.mamba_ping_pong is not None
+        assert req not in dm.running_reqs
+        assert UID in stub._pending_abort_acks
+        free_after_mark = pool.num_free_slots
+    
+>       Scheduler._process_last_data(stub, stub._last_data)
+
+tests/scheduler/test_abort_inflight_prefill.py:121: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <[AttributeError("'Batch' object has no attribute 'input_ids'") raised in repr()] SimpleNamespace object at 0x7b8f403f5150>
+last_data = (<[AttributeError("'Batch' object has no attribute 'input_ids'") raised in repr()] SimpleNamespace object at 0x7b8f403... tensor([42], dtype=torch.int32), namespace(synchronize=<function _as_last_data.<locals>.<lambda> at 0x7b8f382d07c0>)))
+
+    def _process_last_data(self, last_data: ForwardData | None) -> None:
+        if last_data is None:
+            return
+    
+        batch, forward_output = last_data[0].batch, last_data[1]
+        speculative_rows = getattr(forward_output, "token_rows_cpu", None)
+        host_committed = getattr(forward_output, "host_committed", None)
+        if speculative_rows is None:
+>           next_tokens_cpu = forward_output.next_tokens_cpu
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AttributeError: 'tuple' object has no attribute 'next_tokens_cpu'
+
+python/freetoken/scheduler/scheduler.py:326: AttributeError
+___________ test_abort_inflight_intermediate_chunk_marks_then_drains ___________
+
+    def test_abort_inflight_intermediate_chunk_marks_then_drains():
+        """Abort mid-chunked-prefill: prefill_manager.abort_req pops the pending continuation
+        (no next chunk launches) and returns the in-flight ChunkedReq, which is marked and
+        freed when its batch drains."""
+        pool, cm, tm, _dm, pm, sent, stub = _setup()
+        prompt = torch.arange(1, 13, dtype=torch.int32)
+        chunk = _launch_req(pool, cm, tm, prompt[:8], cls=ChunkedReq)
+        pending = PendingReq(uid=UID, input_ids=prompt,
+                             sampling_params=SamplingParams(max_tokens=4))
+        pending.chunked_req = chunk
+        pm.pending_list = [pending]
+        batch = Batch(reqs=[chunk], phase="prefill")
+        stub._last_data = _as_last_data(batch)
+    
+        Scheduler._process_one_msg(stub, AbortBackendMsg(uid=UID))
+        assert pm.pending_list == []                # continuation gone: no next chunk
+        assert chunk.aborted and chunk.table_idx != -1
+    
+>       Scheduler._process_last_data(stub, stub._last_data)
+
+tests/scheduler/test_abort_inflight_prefill.py:147: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <[AttributeError("'Batch' object has no attribute 'input_ids'") raised in repr()] SimpleNamespace object at 0x7b8f405873d0>
+last_data = (<[AttributeError("'Batch' object has no attribute 'input_ids'") raised in repr()] SimpleNamespace object at 0x7b8f854... tensor([42], dtype=torch.int32), namespace(synchronize=<function _as_last_data.<locals>.<lambda> at 0x7b8f382d2980>)))
+
+    def _process_last_data(self, last_data: ForwardData | None) -> None:
+        if last_data is None:
+            return
+    
+        batch, forward_output = last_data[0].batch, last_data[1]
+        speculative_rows = getattr(forward_output, "token_rows_cpu", None)
+        host_committed = getattr(forward_output, "host_committed", None)
+        if speculative_rows is None:
+>           next_tokens_cpu = forward_output.next_tokens_cpu
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AttributeError: 'tuple' object has no attribute 'next_tokens_cpu'
+
+python/freetoken/scheduler/scheduler.py:326: AttributeError
+_______________ test_abort_starved_decode_req_frees_immediately ________________
+
+    def test_abort_starved_decode_req_frees_immediately():
+        """A request with no forward in flight (e.g. a decode req starved behind a long
+        chunked prefill) is freed by the abort handler right away -- deferring would leak
+        until its next batch, which strict prefill-priority puts arbitrarily far away."""
+        pool, cm, tm, dm, _pm, _sent, stub = _setup()
+        req = _launch_req(pool, cm, tm, torch.arange(1, 13, dtype=torch.int32))
+        dm.filter_reqs([req])
+        # the un-drained batch belongs to some other request's prefill
+        stub._last_data = (SimpleNamespace(batch=SimpleNamespace(reqs=[])), None)
+        base_free = pool.num_free_slots
+    
+>       Scheduler._process_one_msg(stub, AbortBackendMsg(uid=UID))
+
+tests/scheduler/test_abort_inflight_prefill.py:164: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/freetoken/scheduler/scheduler.py:606: in _process_one_msg
+    self._free_req_resources(req_to_free)
+tests/scheduler/test_abort_inflight_prefill.py:74: in <lambda>
+    stub._free_req_resources = lambda req: Scheduler._free_req_resources(stub, req)
+                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = namespace(cache_manager=<freetoken.scheduler.cache.CacheManager object at 0x7b8f84df7560>, table_manager=<freetoken.sc...qs=[])), None), _free_req_resources=<function _setup.<locals>.<lambda> at 0x7b8f382d31a0>, _abort_tombstones={2: None})
+req = <class 'freetoken.core.Req'>(table_idx=3, cached_len=12, device_len=13, max_device_len=16)
+
+    def _free_req_resources(self, req: Req) -> None:
+        # Idempotent: an EOS-finished request can stay in running_reqs (output budget left), so an
+        # abort in the same overlap iteration races _process_last_data and would free it twice --
+        # double-freeing its table_idx and (hybrid) GDN slots onto the free-list, handing the same
+        # slots to two later requests. table_idx == -1 marks an already-freed request.
+        if req.table_idx == -1:
+            return
+>       if self.dflash2_runtime is not None:
+           ^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'types.SimpleNamespace' object has no attribute 'dflash2_runtime'
+
+python/freetoken/scheduler/scheduler.py:657: AttributeError
+______________________ test_prefix_commit_sentinel_guard _______________________
+
+    def test_prefix_commit_sentinel_guard():
+        """Defense-in-depth: even if some future path frees a req early (bypassing the
+        aborted mark), the finished=False prefix-commit must skip a freed req instead of
+        dereferencing its None'd GDN slots (the original crash, cache.py _cache_req_hybrid)."""
+        pool, cm, tm, dm, _pm, sent, stub = _setup()
+        req = _launch_req(pool, cm, tm, torch.arange(1, 13, dtype=torch.int32),
+                          track_seqlen=8)
+        batch = Batch(reqs=[req], phase="prefill")
+        dm.filter_reqs(batch.reqs)
+    
+        aborted = dm.abort_req(UID)
+        assert aborted is req
+>       Scheduler._free_req_resources(stub, aborted)   # freed WITHOUT the aborted mark
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/scheduler/test_abort_inflight_prefill.py:184: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = namespace(cache_manager=<freetoken.scheduler.cache.CacheManager object at 0x7b8f403fe1b0>, table_manager=<freetoken.sc... _pending_abort_acks=set(), _last_data=None, _free_req_resources=<function _setup.<locals>.<lambda> at 0x7b8f382d3880>)
+req = <class 'freetoken.core.Req'>(table_idx=3, cached_len=12, device_len=13, max_device_len=16)
+
+    def _free_req_resources(self, req: Req) -> None:
+        # Idempotent: an EOS-finished request can stay in running_reqs (output budget left), so an
+        # abort in the same overlap iteration races _process_last_data and would free it twice --
+        # double-freeing its table_idx and (hybrid) GDN slots onto the free-list, handing the same
+        # slots to two later requests. table_idx == -1 marks an already-freed request.
+        if req.table_idx == -1:
+            return
+>       if self.dflash2_runtime is not None:
+           ^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'types.SimpleNamespace' object has no attribute 'dflash2_runtime'
+
+python/freetoken/scheduler/scheduler.py:657: AttributeError
+__________________ test_post_terminal_overlap_step_is_dropped __________________
+
+    def test_post_terminal_overlap_step_is_dropped():
+        """Overlap scheduling launches one more decode step for a request that already
+        terminated (filter_reqs keeps it while output budget remains). The extra drain
+        must not append its token, emit a second DetokenizeMsg, or free twice."""
+        from freetoken.message import DetokenizeMsg
+    
+        pool, cm, tm, dm, _pm, sent, stub = _setup()
+        stub.eos_token_ids = {42}  # the drained token (42) finishes the request by EOS
+        req = _launch_req(pool, cm, tm, torch.arange(1, 13, dtype=torch.int32),
+                          track_seqlen=8)
+        dm.filter_reqs([req])
+    
+>       Scheduler._process_last_data(stub, _as_last_data(Batch(reqs=[req], phase="prefill")))
+
+tests/scheduler/test_abort_inflight_prefill.py:214: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = namespace(cache_manager=<freetoken.scheduler.cache.CacheManager object at 0x7b8f403fe8a0>, table_manager=<freetoken.sc... _pending_abort_acks=set(), _last_data=None, _free_req_resources=<function _setup.<locals>.<lambda> at 0x7b8f382d3ec0>)
+last_data = (<[AttributeError("'Batch' object has no attribute 'input_ids'") raised in repr()] SimpleNamespace object at 0x7b8f403... tensor([42], dtype=torch.int32), namespace(synchronize=<function _as_last_data.<locals>.<lambda> at 0x7b8f382d3f60>)))
+
+    def _process_last_data(self, last_data: ForwardData | None) -> None:
+        if last_data is None:
+            return
+    
+        batch, forward_output = last_data[0].batch, last_data[1]
+        speculative_rows = getattr(forward_output, "token_rows_cpu", None)
+        host_committed = getattr(forward_output, "host_committed", None)
+        if speculative_rows is None:
+>           next_tokens_cpu = forward_output.next_tokens_cpu
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           AttributeError: 'tuple' object has no attribute 'next_tokens_cpu'
+
+python/freetoken/scheduler/scheduler.py:326: AttributeError
+_________________ test_rebuild_cache_refreshes_prefill_budget __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7b8f404dd280>
+
+    def test_rebuild_cache_refreshes_prefill_budget(monkeypatch):
+        # A rebuild that shrank the DSV4 window pool must shrink Scheduler.prefill_budget to the new
+        # prefill_chunk_budget, or the next long prompt is chunked against the stale (larger) cap.
+        from types import SimpleNamespace
+    
+        from freetoken.scheduler.scheduler import Scheduler
+    
+        monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: None)
+    
+        sched = Scheduler.__new__(Scheduler)
+        sched.prefill_manager = SimpleNamespace(runnable=False)
+        sched.decode_manager = SimpleNamespace(runnable=False)
+        sched.device = torch.device("cpu")
+        sched.config = SimpleNamespace(tp_info=SimpleNamespace(size=1), max_extend_tokens=100_000)
+        sched.engine = SimpleNamespace(
+            rebuild_runtime_cache=lambda **kw: None, num_pages=32, page_table=None
+        )
+        # engine.page_table unchanged across the (stubbed) rebuild -> no token_pool re-point.
+        sched.table_manager = SimpleNamespace(page_table=None)
+        # DSV4-like manager: prefill_chunk_budget tracks the (about-to-shrink) window pool; no shared
+        # page table, so rebuild_cache's prefix-cache rebuild branch is skipped.
+        cache_manager = SimpleNamespace(
+            prefill_chunk_budget=5000, rebuild=lambda *a: None, check_integrity=lambda: None)
+        sched.cache_manager = cache_manager
+        sched.table_manager.rebuild = lambda pt: None
+        sched.table_manager.token_pool = None
+        sched.prefill_budget = min(sched.config.max_extend_tokens, cache_manager.prefill_chunk_budget)
+        assert sched.prefill_budget == 5000
+    
+        cache_manager.prefill_chunk_budget = 1000  # the (stubbed) engine rebuild shrank the pool
+>       Scheduler.rebuild_cache(sched, num_pages=16)
+
+tests/scheduler/test_cache_rebuild.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/freetoken/venv/lib/python3.12/site-packages/torch/utils/_contextlib.py:124: in decorate_context
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <freetoken.scheduler.scheduler.Scheduler object at 0x7b8f404de5a0>
+moe_cache_size = None, num_pages = 16, num_mamba_slots = None
+num_swa_pages = None
+
+    @torch.inference_mode()
+    def rebuild_cache(
+        self,
+        *,
+        moe_cache_size: int | None = None,
+        num_pages: int | None = None,
+        num_mamba_slots: int | None = None,
+        num_swa_pages: int | None = None,
+    ) -> None:
+        """Idle-only runtime cache rebuild: resize the MoE slot cache, KV pages, GDN (mamba) state
+        pool, and/or the window pool (num_swa_pages), re-capture CUDA graphs, and re-thread the
+        page managers (clearing the prefix cache on a KV/mamba/window resize). The caller MUST
+        guarantee the scheduler is idle — no pending prefill, no running decode, no in-flight
+        finished requests. All TP ranks must call this with identical arguments.
+        """
+        assert not self.prefill_manager.runnable, "rebuild requires no pending prefill"
+        assert not self.decode_manager.runnable, "rebuild requires no running decode"
+>       if self.dflash2_runtime is not None:
+           ^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'Scheduler' object has no attribute 'dflash2_runtime'
+
+python/freetoken/scheduler/scheduler.py:180: AttributeError
+___ test_only_the_families_without_a_thinking_format_get_no_reasoning_parser ___
+
+    def test_only_the_families_without_a_thinking_format_get_no_reasoning_parser():
+        fell_through = {a for a in ARCHITECTURES if _inferred(a)[1] is None}
+>       assert fell_through == NO_REASONING_FORMAT
+E       AssertionError: assert {'DFlash2Draf...2ForCausalLM'} == {'LlamaForCau...2ForCausalLM'}
+E         
+E         Extra items in the left set:
+E         'DFlash2DraftModel'
+E         Use -v to get more diff
+
+tests/server/test_parser_auto_selection.py:72: AssertionError
+----------------------------- Captured stdout call -----------------------------
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='llama3', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='deepseekv32', reasoning_parser='deepseekv32', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='glm47', reasoning_parser='glm', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='glm47', reasoning_parser='glm', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gpt_oss', reasoning_parser='gpt_oss', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='llama3', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='minimax', reasoning_parser='minimax', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='minimax_m3', reasoning_parser='minimax_m3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='minimax_m3', reasoning_parser='minimax_m3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='mistral', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='mistral', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='muse_glimmer', reasoning_parser='muse_glimmer', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen25', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen25', reasoning_parser='qwen3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen25', reasoning_parser='qwen3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen3_coder', reasoning_parser='qwen3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen3_coder', reasoning_parser='qwen3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+____ test_only_the_families_without_a_tool_format_get_the_generic_fallback _____
+
+    def test_only_the_families_without_a_tool_format_get_the_generic_fallback():
+        fell_through = {
+            a for a in ARCHITECTURES if _inferred(a)[0] == GENERIC_TOOL_CALL_FALLBACK
+        }
+>       assert fell_through == NO_DEDICATED_TOOL_FORMAT
+E       AssertionError: assert {'DFlash2Draf...aForCausalLM'} == {'LlamaForCausalLM'}
+E         
+E         Extra items in the left set:
+E         'DFlash2DraftModel'
+E         Use -v to get more diff
+
+tests/server/test_parser_auto_selection.py:79: AssertionError
+----------------------------- Captured stdout call -----------------------------
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='llama3', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='deepseekv32', reasoning_parser='deepseekv32', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gemma4', reasoning_parser='gemma4', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='glm47', reasoning_parser='glm', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='glm47', reasoning_parser='glm', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='gpt_oss', reasoning_parser='gpt_oss', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='llama3', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='minimax', reasoning_parser='minimax', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='minimax_m3', reasoning_parser='minimax_m3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='minimax_m3', reasoning_parser='minimax_m3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='mistral', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='mistral', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='muse_glimmer', reasoning_parser='muse_glimmer', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen25', reasoning_parser=None, sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen25', reasoning_parser='qwen3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen25', reasoning_parser='qwen3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen3_coder', reasoning_parser='qwen3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+[1m[2026-08-30|08:48:05|core|rank=0][0m [32mINFO    [0m Parsed arguments:
+ServerArgs(model_path='/models/anon', tp_info=DistributedInfo(rank=0, size=1), dtype=torch.bfloat16, max_running_req=4, attention_backend='auto', moe_backend='auto', nvfp4_backend='triton', expert_load='auto', moe_cache_size=0, moe_cache_rate=None, moe_cache_auto=False, kv_reserve_tokens=8192, moe_cache_policy='lru', moe_prefill_overlap=True, moe_prefill_hit_d2d=False, moe_collect_stats=False, moe_cpu_threads=0, moe_cpu_layers=None, moe_hybrid_max_fetch=-1, cuda_graph_bs=None, cuda_graph_max_bs=None, page_size=1, memory_ratio=0.9, linear_state_cache_ratio=2.0, swa_full_tokens_ratio=0.2, swa_num_pages_override=None, distributed_timeout=60.0, use_dummy_weight=False, use_pynccl=True, max_seq_len_override=None, num_page_override=None, num_token_override=None, speculative_algorithm='none', speculative_draft_model_path=None, speculative_draft_model_revision=None, speculative_num_draft_tokens=8, speculative_fallback_policy='target_only', speculative_capacity_reserve=0, max_extend_tokens=8192, cache_type='radix', offline_mode=False, decode_log_interval=40, special_token_ckpt=False, _unique_suffix='.pid=14', server_host='127.0.0.1', server_port=1919, num_tokenizer=0, silent_output=False, shell_mode=False, served_model_name='anon', tool_call_parser='qwen3_coder', reasoning_parser='qwen3', sampling_defaults='model', max_output_tokens=None, enable_cache_report=False, cors_origins='tauri://localhost,http://tauri.localhost,http://localhost:1420')
+=============================== warnings summary ===============================
+../opt/freetoken/venv/lib/python3.12/site-packages/huggingface_hub/constants.py:299
+  /opt/freetoken/venv/lib/python3.12/site-packages/huggingface_hub/constants.py:299: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+    warnings.warn(
+
+../opt/freetoken/venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  /opt/freetoken/venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/kvcache/radix/test_hybrid_radix.py::test_page_size_must_divide_chunk_size[1-True]
+  /workspace/python/freetoken/kernel/fla/utils.py:224: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/models/test_muse_glimmer.py::test_iter_weights_bf16_matches_model_state_dict
+FAILED tests/models/test_muse_glimmer.py::test_model_state_dict_matches_loader_keys
+FAILED tests/scheduler/test_abort_inflight_prefill.py::test_abort_inflight_final_chunk_marks_then_drains
+FAILED tests/scheduler/test_abort_inflight_prefill.py::test_abort_inflight_intermediate_chunk_marks_then_drains
+FAILED tests/scheduler/test_abort_inflight_prefill.py::test_abort_starved_decode_req_frees_immediately
+FAILED tests/scheduler/test_abort_inflight_prefill.py::test_prefix_commit_sentinel_guard
+FAILED tests/scheduler/test_abort_inflight_prefill.py::test_post_terminal_overlap_step_is_dropped
+FAILED tests/scheduler/test_cache_rebuild.py::test_rebuild_cache_refreshes_prefill_budget
+FAILED tests/server/test_parser_auto_selection.py::test_only_the_families_without_a_thinking_format_get_no_reasoning_parser
+FAILED tests/server/test_parser_auto_selection.py::test_only_the_families_without_a_tool_format_get_the_generic_fallback
+10 failed, 1210 passed, 162 skipped, 13 deselected, 3 warnings in 237.16s (0:03:57)

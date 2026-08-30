@@ -134,6 +134,23 @@ class Scheduler(SchedulerIOMixin):
             log=logger.info_rank0,
             decode_log_interval=config.decode_log_interval,
         )
+        self.dflash2_runtime = None
+        if config.dflash2_enabled:
+            from .dflash2_runtime import DFlash2EagerRuntime
+
+            self.dflash2_runtime = DFlash2EagerRuntime(
+                engine=self.engine,
+                cache_manager=self.cache_manager,
+                token_pool=self.token_pool,
+                config=config,
+                eos_token_ids=self.eos_token_ids,
+                target_forward=self._forward_dflash2_target,
+                target_only_forward=self._forward_dflash2_target_only,
+            )
+            logger.info_rank0(
+                "DFlash2 eager scheduler enabled: requests are executed sequentially; "
+                "overlap and CUDA graphs remain unchanged for target-only servers"
+            )
 
         # Initialize the I/O mixin
         super().__init__(config, self.engine.tp_cpu_group)
@@ -160,6 +177,9 @@ class Scheduler(SchedulerIOMixin):
         """
         assert not self.prefill_manager.runnable, "rebuild requires no pending prefill"
         assert not self.decode_manager.runnable, "rebuild requires no running decode"
+        dflash2_runtime = getattr(self, "dflash2_runtime", None)
+        if dflash2_runtime is not None:
+            dflash2_runtime.before_cache_rebuild()
         torch.cuda.synchronize(self.device)
         if self.config.tp_info.size > 1:
             self.sync_all_ranks()
@@ -280,7 +300,7 @@ class Scheduler(SchedulerIOMixin):
         # backend's per-batch SNAPSHOT (staged in prepare_for_replay right before the replay, on
         # the same stream, like the generic out_loc copy_from), not the live slot maps -- so the
         # next batch's allocate_paged cannot corrupt the in-flight graph replay. DSV4 overlaps.
-        if ENV.DISABLE_OVERLAP_SCHEDULING:
+        if ENV.DISABLE_OVERLAP_SCHEDULING or self.dflash2_runtime is not None:
             with self.engine_stream_ctx:
                 self.engine.stream.wait_stream(self.stream)
                 while True:
@@ -300,8 +320,36 @@ class Scheduler(SchedulerIOMixin):
         if last_data is None:
             return
 
-        batch, (_, next_tokens_cpu, copy_done) = last_data[0].batch, last_data[1]
+        batch, forward_output = last_data[0].batch, last_data[1]
+        speculative_rows = getattr(forward_output, "token_rows_cpu", None)
+        host_committed = getattr(forward_output, "host_committed", None)
+        if speculative_rows is None:
+            if hasattr(forward_output, "next_tokens_cpu"):
+                next_tokens_cpu = forward_output.next_tokens_cpu
+            else:
+                _, next_tokens_cpu, _ = forward_output
+            token_rows = tuple(token.unsqueeze(0) for token in next_tokens_cpu)
+            host_committed = (False,) * len(token_rows)
+        else:
+            token_rows = speculative_rows
+        copy_done = (
+            forward_output.copy_done_event
+            if hasattr(forward_output, "copy_done_event")
+            else forward_output[2]
+        )
         copy_done.synchronize()
+        dflash2_runtime = getattr(self, "dflash2_runtime", None)
+        if (
+            dflash2_runtime is not None
+            and batch.is_prefill
+            and hasattr(forward_output, "captured_hidden")
+        ):
+            dflash2_runtime.capture_prefill(
+                batch,
+                forward_output.captured_hidden,
+                forward_output.capture_positions,
+                forward_output.capture_lengths,
+            )
         reply: List[DetokenizeMsg] = []
         new_finished_reqs: Set[Req] = set()
         with self.cache_manager.lazy_free_region():
@@ -331,42 +379,53 @@ class Scheduler(SchedulerIOMixin):
                     # are freed below/already; shipping this token would append past the
                     # client's terminal reply.
                     continue
-                next_token = next_tokens_cpu[i]
-                req.append_host(next_token.unsqueeze(0))
-                next_token = int(next_token.item())
-                # EOS / stop-string -> "stop", output budget exhausted -> "length";
-                # EOS and stop strings win over length.
-                hit_length = not req.can_decode
-                hit_eos = (
-                    not req.sampling_params.ignore_eos and next_token in self.eos_token_ids
-                )
-                matched_stop = (
-                    self._match_stop_str(req)
-                    if not hit_eos and req.sampling_params.stop_strs
-                    else None
-                )
-                finished = hit_length or hit_eos or matched_stop is not None
-                finish_reason = (
-                    ("stop" if (hit_eos or matched_stop is not None) else "length")
-                    if finished
-                    else None
-                )
-                if (
-                    next_token == self.toolcall_anchor_id
-                    and req.toolcall_anchor_len is None
-                    and not finished
-                ):
-                    req.toolcall_anchor_len = req.input_ids.numel()
-                reply.append(
-                    DetokenizeMsg(
-                        uid=req.uid,
-                        next_token=next_token,
-                        finished=finished,
-                        finish_reason=finish_reason,
-                        matched_stop=matched_stop,
-                        stop_strs=req.sampling_params.stop_strs or None,
+                row = token_rows[i]
+                row_was_committed = bool(host_committed[i])
+                row_start = req.committed_len - int(row.numel()) if row_was_committed else req.committed_len
+                finished = False
+                for token_index, token in enumerate(row):
+                    if not row_was_committed:
+                        req.append_host(token.unsqueeze(0))
+                    next_token = int(token.item())
+                    logical_len = row_start + token_index + 1
+                    # EOS / stop-string -> "stop", output budget exhausted -> "length";
+                    # EOS and stop strings win over length.
+                    hit_length = logical_len >= req.max_device_len
+                    hit_eos = (
+                        not req.sampling_params.ignore_eos
+                        and next_token in self.eos_token_ids
                     )
-                )
+                    matched_stop = (
+                        self._match_stop_str(req)
+                        if not row_was_committed
+                        and not hit_eos
+                        and req.sampling_params.stop_strs
+                        else None
+                    )
+                    finished = hit_length or hit_eos or matched_stop is not None
+                    finish_reason = (
+                        ("stop" if (hit_eos or matched_stop is not None) else "length")
+                        if finished
+                        else None
+                    )
+                    if (
+                        next_token == self.toolcall_anchor_id
+                        and req.toolcall_anchor_len is None
+                        and not finished
+                    ):
+                        req.toolcall_anchor_len = logical_len
+                    reply.append(
+                        DetokenizeMsg(
+                            uid=req.uid,
+                            next_token=next_token,
+                            finished=finished,
+                            finish_reason=finish_reason,
+                            matched_stop=matched_stop,
+                            stop_strs=req.sampling_params.stop_strs or None,
+                        )
+                    )
+                    if finished:
+                        break
 
                 # NOTE: overlap scheduling may make the request freed twice, skip second free
                 if finished and req not in self.finished_reqs:
@@ -394,6 +453,11 @@ class Scheduler(SchedulerIOMixin):
             mem = self._gpu_mem_bytes()
             mamba_used, mamba_total = mamba_slots or (0, 0)
             swa_used, swa_total = swa_tokens or (0, 0)
+            dflash2_metrics = (
+                dflash2_runtime.metrics_snapshot()
+                if dflash2_runtime is not None
+                else None
+            )
             for m in reply:
                 m.kv_used_pages = used
                 m.kv_total_pages = total
@@ -402,6 +466,7 @@ class Scheduler(SchedulerIOMixin):
                 m.swa_used_tokens = swa_used
                 m.swa_total_tokens = swa_total
                 m.gpu_mem_bytes = mem
+                m.dflash2_metrics = dflash2_metrics
         self.status_reporter.report_batch(
             batch,
             running_reqs=len(self.decode_manager.running_reqs),
@@ -598,6 +663,9 @@ class Scheduler(SchedulerIOMixin):
         # slots to two later requests. table_idx == -1 marks an already-freed request.
         if req.table_idx == -1:
             return
+        dflash2_runtime = getattr(self, "dflash2_runtime", None)
+        if dflash2_runtime is not None:
+            dflash2_runtime.cancel(req.uid)
         # Polymorphic free: the DSV4 manager returns the request's window pages + cmp/idx blocks
         # to their tier free-lists; the generic manager frees its KV pages (it reads
         # page_table[req.table_idx], so free the table entry after).
@@ -774,7 +842,14 @@ class Scheduler(SchedulerIOMixin):
             self.cache_manager.free_swa_out_of_window_extend(batch.reqs)
         # Polymorphic page allocation: DSV4 allocates window pages + cmp/idx blocks into its
         # slot maps; the generic manager allocates KV pages into the page table.
-        self.cache_manager.allocate_paged(batch.reqs)
+        # DFlash2's transaction owns the anchor+7 target-KV allocation. Allocating the
+        # ordinary one-token decode slot first would then overwrite its page-table entry
+        # and leak that page. Safe target-only fallback allocates its one slot lazily.
+        if not (
+            getattr(self, "dflash2_runtime", None) is not None
+            and batch.is_decode
+        ):
+            self.cache_manager.allocate_paged(batch.reqs)
         if batch.is_prefill:
             self._gather_multimodal(batch)
         batch.positions = _make_positions(batch, self.device)
@@ -865,10 +940,69 @@ class Scheduler(SchedulerIOMixin):
         batch.input_ids = self.token_pool[input_mapping]
         if self.toolcall_anchor_id is not None and not batch.is_prefill:
             self.cache_manager.snapshot_toolcall_anchor(batch.reqs)
+        if self.dflash2_runtime is not None and batch.is_decode:
+            forward_output = self.dflash2_runtime.forward(batch)
+            self.decode_manager.filter_reqs(forward_input.batch.reqs)
+            return forward_output
         forward_output = self.engine.forward_batch(batch, sample_args)
         self.token_pool[output_mapping] = forward_output.next_tokens_gpu
         self.decode_manager.filter_reqs(forward_input.batch.reqs)
         return forward_output
+
+    def _forward_dflash2_target(
+        self,
+        *,
+        req: Req,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        phase: str,
+    ):
+        transaction = self.dflash2_runtime.active_transaction(req.uid)
+        if transaction is None:
+            raise RuntimeError(f"request {req.uid} has no active DFlash2 transaction")
+        from copy import copy
+
+        request_view = copy(req)
+        request_view.cached_len = transaction.state_start_len
+        request_view.device_len = transaction.state_start_len + int(input_ids.numel())
+        batch = Batch([request_view], phase)
+        batch.padded_reqs = batch.reqs
+        batch.input_ids = input_ids
+        batch.positions = positions
+        state_end = transaction.state_start_len + int(input_ids.numel())
+        batch.out_loc = self.engine.page_table[
+            req.table_idx, transaction.state_start_len : state_end
+        ]
+        batch.linear_table_idx = torch.tensor(
+            [request_view.linear_slot_idx or 0],
+            dtype=torch.int64,
+            device=self.device,
+        )
+        self.engine.attn_backend.prepare_metadata(batch)
+        return self.engine.forward_dflash2_target(batch)
+
+    def _forward_dflash2_target_only(self, req: Req):
+        self.cache_manager.allocate_paged([req])
+        output_position = req.device_len
+        batch = Batch([req], "decode")
+        batch.disable_cuda_graph = True
+        batch.padded_reqs = batch.reqs
+        batch.input_ids = self.token_pool[req.table_idx, req.cached_len : req.cached_len + 1]
+        batch.positions = torch.tensor(
+            [req.cached_len], dtype=torch.int32, device=self.device
+        )
+        batch.out_loc = self.engine.page_table[
+            req.table_idx, req.cached_len : req.cached_len + 1
+        ]
+        batch.linear_table_idx = torch.tensor(
+            [req.linear_slot_idx or 0],
+            dtype=torch.int64,
+            device=self.device,
+        )
+        self.engine.attn_backend.prepare_metadata(batch)
+        output = self.engine.forward_batch(batch, self.engine.sampler.prepare(batch))
+        self.token_pool[req.table_idx, output_position] = output.next_tokens_gpu[0]
+        return output
 
 
 def _make_positions(batch: Batch, device: torch.device) -> torch.Tensor:

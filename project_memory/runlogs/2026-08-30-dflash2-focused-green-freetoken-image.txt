@@ -1,0 +1,15 @@
+
+[notice] A new release of pip is available: 25.0.1 -> 26.2.1
+[notice] To update, run: pip3 install --upgrade pip
+........................                                                 [100%]
+=============================== warnings summary ===============================
+../opt/freetoken/venv/lib/python3.12/site-packages/huggingface_hub/constants.py:299
+  /opt/freetoken/venv/lib/python3.12/site-packages/huggingface_hub/constants.py:299: FutureWarning: The `HF_HUB_ENABLE_HF_TRANSFER` environment variable is deprecated as 'hf_transfer' is not used anymore. Please use `HF_XET_HIGH_PERFORMANCE` instead to enable high performance transfer with Xet. Visit https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hfxethighperformance for more details.
+    warnings.warn(
+
+tests/scheduler/test_abort_inflight_prefill.py::test_abort_inflight_final_chunk_marks_then_drains
+  /workspace/python/freetoken/kernel/fla/utils.py:224: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+24 passed, 2 warnings in 14.48s

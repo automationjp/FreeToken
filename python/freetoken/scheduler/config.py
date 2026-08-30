@@ -41,3 +41,24 @@ class SchedulerConfig(EngineConfig):
     @property
     def backend_create_detokenizer_link(self) -> bool:
         return True
+
+    @property
+    def dflash2_serving_config(self):
+        """Materialize the scheduler control config only on the enabled path.
+
+        Keeping this import behind a property is part of the target-only zero-overhead
+        contract: a normal server neither imports nor initializes DFlash2 runtime modules.
+        """
+        if not self.dflash2_enabled:
+            return None
+        from .speculative import DFlash2FallbackPolicy, DFlash2ServingConfig
+
+        return DFlash2ServingConfig(
+            enabled=True,
+            algorithm="dflash2",
+            draft_model_path=self.speculative_draft_model_path,
+            draft_model_revision=self.speculative_draft_model_revision,
+            num_draft_tokens=self.speculative_num_draft_tokens,
+            fallback_policy=DFlash2FallbackPolicy(self.speculative_fallback_policy),
+            capacity_reserve=self.speculative_capacity_reserve,
+        )

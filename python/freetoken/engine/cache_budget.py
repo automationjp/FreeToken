@@ -14,6 +14,34 @@ if TYPE_CHECKING:
     import torch
 
 
+def validate_dflash2_runtime_headroom(
+    *,
+    baseline_free: int,
+    runtime_free: int,
+    minimum_ratio: float = 0.10,
+) -> int:
+    """Fail closed unless the fully initialized DFlash2 runtime retains headroom.
+
+    ``runtime_free`` is measured after target/draft weights, target KV, GDN
+    transaction slots, attention workspaces, and CUDA graphs are resident. This
+    makes the check include allocator fragmentation and graph workspace instead
+    of trying to estimate each implementation-dependent allocation separately.
+    Returns spare bytes above the required floor.
+    """
+    if baseline_free <= 0 or runtime_free < 0:
+        raise ValueError("DFlash2 memory measurements must be non-negative")
+    if not 0 < minimum_ratio < 1:
+        raise ValueError("DFlash2 minimum headroom ratio must be in (0, 1)")
+    required = int(baseline_free * minimum_ratio)
+    if runtime_free < required:
+        raise RuntimeError(
+            "DFlash2 runtime headroom is below the production floor: "
+            f"free={runtime_free} B, required={required} B "
+            f"({minimum_ratio:.0%} of startup free memory)"
+        )
+    return runtime_free - required
+
+
 def expert_bytes_per_slot(sources: dict[str, "list[torch.Tensor]"]) -> int:
     """Bytes one expert slot occupies on GPU: summed row bytes over all banks.
 

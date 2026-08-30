@@ -245,8 +245,24 @@ class DFlash2Config:
         """Validate vocabulary extent, context extent, and the trained mask token."""
 
         tokenizer_vocab = _get(tokenizer_config, "vocab_size", None)
-        if tokenizer_vocab is not None:
-            _expect("tokenizer vocab_size", int(tokenizer_vocab), self.vocab_size)
+        if isinstance(tokenizer_config, Mapping):
+            if tokenizer_vocab is not None:
+                _expect("tokenizer vocab_size", int(tokenizer_vocab), self.vocab_size)
+        else:
+            try:
+                effective_vocab = len(tokenizer_config)
+            except TypeError:
+                effective_vocab = tokenizer_vocab
+            if effective_vocab is not None and int(effective_vocab) > self.vocab_size:
+                raise ValueError(
+                    "DFlash2 tokenizer effective vocab_size exceeds the model vocabulary: "
+                    f"{effective_vocab} > {self.vocab_size}"
+                )
+            if tokenizer_vocab is not None and int(tokenizer_vocab) > self.vocab_size:
+                raise ValueError(
+                    "DFlash2 tokenizer base vocab_size exceeds the model vocabulary: "
+                    f"{tokenizer_vocab} > {self.vocab_size}"
+                )
         tokenizer_max = _get(tokenizer_config, "model_max_length", None)
         if tokenizer_max is not None:
             _expect(

@@ -37,6 +37,7 @@ class StatsTracker:
         self.swa_used_tokens = 0
         self.swa_total_tokens = 0
         self.vram_bytes = 0
+        self.dflash2_metrics: dict[str, object] | None = None
 
     @property
     def active(self) -> int:
@@ -74,6 +75,8 @@ class StatsTracker:
             self.swa_total_tokens = reply.swa_total_tokens
         if getattr(reply, "gpu_mem_bytes", 0) > 0:
             self.vram_bytes = reply.gpu_mem_bytes
+        if getattr(reply, "dflash2_metrics", None) is not None:
+            self.dflash2_metrics = dict(reply.dflash2_metrics)
         if getattr(reply, "finished", False):
             uid = getattr(reply, "uid", None)
             if uid in self._inflight:
@@ -162,6 +165,14 @@ def build_stats(state: Any, p95_ms: int, ttft_mean_ms: int) -> dict:
             "decode_tps": round(tr.decode_tps(), 1),
             "prefill_tps": round(tr.prefill_tps(), 1),
         },
+        "dflash2": (
+            tr.dflash2_metrics
+            if (
+                getattr(config, "dflash2_enabled", False)
+                or getattr(config, "speculative_algorithm", "none") == "dflash2"
+            )
+            else None
+        ),
         "requests": {
             "active": tr.active,
             "completed": tr.completed,

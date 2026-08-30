@@ -91,6 +91,36 @@ class DetokenizeManager:
         self.decode_map.pop(uid, None)
 
     def detokenize(self, msgs: List[DetokenizeMsg]) -> List[str]:
+        """Decode a queue drain while preserving per-request token order.
+
+        A speculative scheduler may publish several tokens for one request in a
+        single queue message. Batch-decode at most one token per uid per round:
+        later tokens must observe the offsets committed by earlier tokens.
+        """
+        if not msgs:
+            return []
+        outputs = [""] * len(msgs)
+        pending = list(range(len(msgs)))
+        while pending:
+            seen: set[int] = set()
+            current: List[int] = []
+            deferred: List[int] = []
+            for index in pending:
+                uid = msgs[index].uid
+                if uid in seen:
+                    deferred.append(index)
+                else:
+                    seen.add(uid)
+                    current.append(index)
+            decoded = self._detokenize_distinct_uids([msgs[index] for index in current])
+            for index, output in zip(current, decoded, strict=True):
+                outputs[index] = output
+            pending = deferred
+        return outputs
+
+    def _detokenize_distinct_uids(self, msgs: List[DetokenizeMsg]) -> List[str]:
+        if len({msg.uid for msg in msgs}) != len(msgs):
+            raise ValueError("detokenize round must contain distinct request ids")
         read_ids: List[List[int]] = []
         surr_ids: List[List[int]] = []
         for msg in msgs:

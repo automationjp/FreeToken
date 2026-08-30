@@ -80,6 +80,16 @@ class EngineConfig:
     # KV capacity in tokens; resolved into num_page_override by _adjust_config once page_size
     # is final. Mutually exclusive with num_page_override.
     num_token_override: int | None = None
+    # Speculative decoding is deliberately default-off. DFlash2's public
+    # ``num_draft_tokens`` follows SGLang and names the whole block: one already-generated
+    # anchor plus seven proposals, never eight proposals.
+    speculative_algorithm: str = "none"
+    speculative_draft_model_path: str | None = None
+    speculative_draft_model_revision: str | None = None
+    speculative_num_draft_tokens: int = 8
+    speculative_fallback_policy: str = "target_only"
+    # Additional target-KV tokens that must remain available before a speculative cycle starts.
+    speculative_capacity_reserve: int = 0
 
     @cached_property
     def hf_config(self):
@@ -100,6 +110,10 @@ class EngineConfig:
     @property
     def max_forward_len(self) -> int:
         return self.max_seq_len
+
+    @property
+    def dflash2_enabled(self) -> bool:
+        return self.speculative_algorithm == "dflash2"
 
     @property
     def distributed_addr(self) -> str:

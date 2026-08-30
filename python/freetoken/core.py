@@ -171,6 +171,35 @@ class Req:
         self.input_ids = self._ids_buf[:end]
         return accepted
 
+    def commit_speculative(self, state_end_len: int) -> torch.Tensor:
+        """Publish a staged speculative output block at an explicit target-state boundary.
+
+        Autoregressive serving keeps the newest published token as the next input anchor,
+        so target KV/GDN is valid through ``committed_len - 1`` rather than through the
+        just-published replacement/bonus token.  The legacy ``commit_tentative`` method
+        represents a different, all-staged-tokens-have-state contract and remains unchanged.
+        """
+        if self._tentative_base_len is None:
+            raise RuntimeError("no tentative token transaction is active")
+        start = self._tentative_base_len
+        end = self._tentative_len
+        count = end - start
+        if not 1 <= count <= 8:
+            raise RuntimeError(f"speculative output block must contain 1..8 tokens, got {count}")
+        if state_end_len != end - 1:
+            raise ValueError(
+                f"speculative state_end_len {state_end_len} must equal "
+                f"published predecessor boundary {end - 1}"
+            )
+        accepted = self._ids_buf[start:end].clone()
+        self.cached_len = state_end_len
+        self.device_len = end
+        self._committed_len = end
+        self._tentative_len = end
+        self._tentative_base_len = None
+        self.input_ids = self._ids_buf[:end]
+        return accepted
+
     def abort_tentative(self) -> None:
         """Discard a staged suffix. Idempotent for abort/error cleanup."""
         if self._tentative_base_len is None:

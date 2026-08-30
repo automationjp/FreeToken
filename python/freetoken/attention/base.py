@@ -100,11 +100,13 @@ class HybridBackend(BaseAttnBackend):
         batch: Batch,
         attn_spec: AttentionSpec | None = None,
     ) -> torch.Tensor:
-        backend = self.prefill_backend if batch.is_prefill else self.decode_backend
+        # Decode is the only one-token-per-request phase. DFlash2 verify/replay
+        # are multi-token extends and must use the causal prefill backend.
+        backend = self.decode_backend if batch.is_decode else self.prefill_backend
         return backend.forward(q, k, v, layer_id, batch, attn_spec=attn_spec)
 
     def prepare_metadata(self, batch: Batch) -> None:
-        backend = self.prefill_backend if batch.is_prefill else self.decode_backend
+        backend = self.decode_backend if batch.is_decode else self.prefill_backend
         return backend.prepare_metadata(batch)
 
     def init_capture_graph(self, max_seq_len: int, bs_list: List[int]) -> None:
