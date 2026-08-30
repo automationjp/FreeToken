@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import torch
 from freetoken.distributed import get_tp_info
 from freetoken.env import ENV
@@ -11,6 +13,23 @@ _SSM_DTYPES = {
     "bfloat16": torch.bfloat16,
     "float16": torch.float16,
 }
+
+
+@dataclass
+class LinearStateTransaction:
+    """Scratch snapshot protecting one request's live GDN state during tentative verify."""
+
+    transaction_id: int
+    live_slot: int
+    scratch_slot: int
+    active: bool = True
+
+
+@dataclass(frozen=True)
+class LinearStateTransactionResult:
+    accepted_tokens: int
+    verified_tokens: int
+    replay_required: bool
 
 
 def ssm_state_dtype() -> torch.dtype:
@@ -76,6 +95,9 @@ class LinearStatePool:
         # flows between them by demand. Unused by the op harness (which assigns slots by hand).
         self.padding_slot = 0
         self._free_slots: list[int] = list(range(1, num_slots))
+        self._next_transaction_id = 1
+        self._active_transactions: dict[int, LinearStateTransaction] = {}
+        self._active_live_slots: set[int] = set()
 
     @property
     def num_free_slots(self) -> int:
@@ -93,6 +115,8 @@ class LinearStatePool:
         """Restore the free-list to all non-padding slots. Idle-only: the caller (e.g. a
         CacheManager rebuild that discards the tree owning donated snapshots) must guarantee no
         running request holds a slot, otherwise live state would be handed out twice."""
+        if self._active_transactions:
+            raise RuntimeError("cannot reclaim LinearStatePool with active transactions")
         self._free_slots = list(range(1, self._num_slots))
 
     def rebuild(self, num_slots: int) -> None:
@@ -104,6 +128,8 @@ class LinearStatePool:
         live/snapshot state is dropped, so the caller must guarantee no running request
         holds a slot and the radix tree owning donated snapshots is discarded too.
         """
+        if self._active_transactions:
+            raise RuntimeError("cannot rebuild LinearStatePool with active transactions")
         n_layers, _, local_conv_dim, km1 = self.conv_states.shape
         _, _, local_v_heads, key_head_dim, value_head_dim = self.recurrent_states.shape
         conv_dtype, rec_dtype = self.conv_states.dtype, self.recurrent_states.dtype
@@ -144,6 +170,85 @@ class LinearStatePool:
         ``dst``. Used for COW-on-restore (donated snapshot -> fresh live slot)."""
         self.conv_states[:, dst].copy_(self.conv_states[:, src])
         self.recurrent_states[:, dst].copy_(self.recurrent_states[:, src])
+
+    def begin_transaction(self, live_slot: int) -> LinearStateTransaction:
+        """Snapshot live conv + recurrent state before a tentative target verification.
+
+        One scratch slot is allocated per in-flight request. The snapshot must precede every
+        kernel that can mutate live state; on a partial accept we restore it and require replay
+        of the accepted prefix rather than pretending that GDN supports per-token commit.
+        """
+        if live_slot == self.padding_slot or not 0 <= live_slot < self._num_slots:
+            raise ValueError(f"invalid live GDN slot {live_slot}")
+        if live_slot in self._active_live_slots:
+            raise RuntimeError(f"live GDN slot {live_slot} already has an active transaction")
+        scratch_slot = self.alloc(1)[0]
+        transaction = LinearStateTransaction(
+            transaction_id=self._next_transaction_id,
+            live_slot=live_slot,
+            scratch_slot=scratch_slot,
+        )
+        self._next_transaction_id += 1
+        try:
+            self.copy_from(live_slot, scratch_slot)
+        except Exception:
+            self.free(scratch_slot)
+            raise
+        self._active_transactions[transaction.transaction_id] = transaction
+        self._active_live_slots.add(live_slot)
+        return transaction
+
+    def resolve_transaction(
+        self,
+        transaction: LinearStateTransaction,
+        *,
+        accepted_tokens: int,
+        verified_tokens: int,
+    ) -> LinearStateTransactionResult:
+        """Commit a full accept or restore a partial/rejected verify.
+
+        Partial acceptance is intentionally restore-and-replay. The returned flag is the
+        scheduler contract that prevents token publication until accepted-prefix replay has
+        rebuilt live GDN state.
+        """
+        self._require_active(transaction)
+        if not 1 <= verified_tokens <= 8:
+            raise ValueError(f"verified token count must be 1..8, got {verified_tokens}")
+        if not 0 <= accepted_tokens <= verified_tokens:
+            raise ValueError(
+                f"accepted token count must be 0..{verified_tokens}, got {accepted_tokens}"
+            )
+        replay_required = 0 < accepted_tokens < verified_tokens
+        if accepted_tokens < verified_tokens:
+            self.copy_from(transaction.scratch_slot, transaction.live_slot)
+        self.release_transaction(transaction)
+        return LinearStateTransactionResult(
+            accepted_tokens=accepted_tokens,
+            verified_tokens=verified_tokens,
+            replay_required=replay_required,
+        )
+
+    def abort_transaction(self, transaction: LinearStateTransaction) -> None:
+        """Restore the snapshot and release scratch; safe after prior release/resolve."""
+        if not transaction.active:
+            return
+        self._require_active(transaction)
+        self.copy_from(transaction.scratch_slot, transaction.live_slot)
+        self.release_transaction(transaction)
+
+    def release_transaction(self, transaction: LinearStateTransaction) -> None:
+        """Release scratch without changing live state. Idempotent for cleanup paths."""
+        if not transaction.active:
+            return
+        self._require_active(transaction)
+        self._active_transactions.pop(transaction.transaction_id)
+        self._active_live_slots.remove(transaction.live_slot)
+        self.free(transaction.scratch_slot)
+        transaction.active = False
+
+    def _require_active(self, transaction: LinearStateTransaction) -> None:
+        if self._active_transactions.get(transaction.transaction_id) is not transaction:
+            raise RuntimeError("LinearStateTransaction does not belong to this pool")
 
     def is_linear_layer(self, layer_id: int) -> bool:
         return layer_id in self._local_index
@@ -198,7 +303,12 @@ def linear_state_bytes_per_req(
     return int(n_layers * (conv_bytes + rec_bytes))
 
 
-__all__ = ["LinearStatePool", "linear_state_bytes_per_req"]
+__all__ = [
+    "LinearStatePool",
+    "LinearStateTransaction",
+    "LinearStateTransactionResult",
+    "linear_state_bytes_per_req",
+]
 
 
 def state_pool_bytes(config, num_slots: int | None = None) -> int:
@@ -215,13 +325,18 @@ def state_pool_bytes(config, num_slots: int | None = None) -> int:
 def _linear_pool_num_slots(config) -> int:
     """LinearStatePool slot count. Hybrid-radix non-evictable peak is 4 slots per running request
     (1 live + 2 ping-pong + 1 committed snapshot locked through decode), plus a cross-request
-    snapshot cache and a padding sink; naive GDN keeps the old (max_running_req + 1)."""
+    snapshot cache and a padding sink; naive GDN keeps the old (max_running_req + 1).
+
+    Tentative verification borrows its short-lived scratch from the same free-list. Admission
+    must defer a speculative block when no scratch is available; changing the standing floor
+    would break the existing cache-budget contract.
+    """
     mr = config.max_running_req
     if config.cache_type != "hybrid_radix":
         return mr + 1  # live + dummy/padding
     ratio = config.linear_state_cache_ratio
     n_cache = max(4, int(ratio * mr))
-    return 4 * mr + n_cache + 1  # live + 2 ping-pong + locked committed snapshot + cache + padding
+    return 4 * mr + n_cache + 1
 
 
 def _linear_pool_min_slots(config) -> int:

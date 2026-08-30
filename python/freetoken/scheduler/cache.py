@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, List, Tuple
 
 import torch
@@ -27,6 +28,29 @@ _SWA_EVICTION_INTERVAL = _swa_eviction_interval()
 # prompt end. The gap covers templates whose generation prompt injects tokens that vanish when
 # the client drops reasoning (Qwen's "<think>\n": the re-render diverges 2 tokens BEFORE P).
 _SWA_RETAIN_GAP = 16
+
+
+@dataclass(frozen=True)
+class TentativeKVResult:
+    accepted_tokens: int
+    tentative_tokens: int
+    retained_pages: int
+    released_pages: int
+
+
+@dataclass
+class TentativeKVTransaction:
+    transaction_id: int
+    table_idx: int
+    start_len: int
+    token_count: int
+    first_page: int
+    allocated_tokens: torch.Tensor
+    original_table: torch.Tensor
+    active: bool = True
+    result: TentativeKVResult | None = None
+    retained_released: bool = False
+    adopted: bool = False
 
 
 class CacheManager:
@@ -61,6 +85,9 @@ class CacheManager:
         self.page_table = page_table
         self.page_size = page_size
         self.cache_type = type
+        self._next_tentative_kv_id = 1
+        self._tentative_kv_transactions: dict[int, TentativeKVTransaction] = {}
+        self._tentative_kv_table_idxs: set[int] = set()
 
     # ----- capability hooks (defaults; plugged-in pools may narrow them) -----
     supports_runtime_rebuild = True
@@ -274,7 +301,191 @@ class CacheManager:
                 self.swa_pool.alloc_swa(allocated)
             _write_page_table(self.page_table, allocated, allocation_info, self.page_size)
 
+    def begin_tentative_kv(
+        self, req: Req, *, start_len: int, token_count: int
+    ) -> TentativeKVTransaction:
+        """Allocate generic target-KV pages for a private 1..8-token verification suffix.
+
+        ``start_len`` is the request's committed target-state boundary. Existing prefix-hit
+        pages before its page-ceil are never owned by this transaction. A later prefix commit
+        retains only pages intersecting accepted tokens and returns the fully rejected tail.
+        """
+        if not 1 <= token_count <= 8:
+            raise ValueError(f"tentative KV token count must be 1..8, got {token_count}")
+        if req.table_idx in self._tentative_kv_table_idxs:
+            raise RuntimeError(f"table row {req.table_idx} already has a tentative KV transaction")
+        end_len = start_len + token_count
+        if start_len < 0 or end_len > self.page_table.shape[1]:
+            raise ValueError(
+                f"tentative KV range [{start_len}, {end_len}) exceeds page-table width "
+                f"{self.page_table.shape[1]}"
+            )
+
+        first_page = div_ceil(start_len, self.page_size)
+        last_page = div_ceil(end_len, self.page_size)
+        allocated_pages = last_page - first_page
+        first_pos = first_page * self.page_size
+        last_pos = last_page * self.page_size
+        original_table = self.page_table[req.table_idx, first_pos:last_pos].clone()
+        allocated_tokens = self._page_to_token(self._allocate(allocated_pages))
+        try:
+            if self.swa_paged and len(allocated_tokens):
+                if self.is_swa:
+                    self.ensure_swa_slots(len(allocated_tokens))
+                self.swa_pool.alloc_swa(allocated_tokens)
+            if len(allocated_tokens):
+                _write_page_table(
+                    self.page_table,
+                    allocated_tokens,
+                    [(req.table_idx, first_page, last_page)],
+                    self.page_size,
+                )
+        except Exception:
+            if len(allocated_tokens):
+                self.page_table[
+                    req.table_idx, first_pos:last_pos
+                ].copy_(original_table)
+            if self.swa_paged and len(allocated_tokens):
+                self._free_swa(allocated_tokens)
+            self._free(allocated_tokens)
+            raise
+
+        transaction = TentativeKVTransaction(
+            transaction_id=self._next_tentative_kv_id,
+            table_idx=req.table_idx,
+            start_len=start_len,
+            token_count=token_count,
+            first_page=first_page,
+            allocated_tokens=allocated_tokens,
+            original_table=original_table,
+        )
+        self._next_tentative_kv_id += 1
+        self._tentative_kv_transactions[transaction.transaction_id] = transaction
+        self._tentative_kv_table_idxs.add(req.table_idx)
+        return transaction
+
+    def commit_tentative_kv(
+        self, transaction: TentativeKVTransaction, *, accepted_tokens: int
+    ) -> TentativeKVResult:
+        """Keep accepted-prefix pages and release fully rejected target-KV tail pages."""
+        if not transaction.active:
+            if transaction.result is None:
+                raise RuntimeError("tentative KV transaction was closed without a result")
+            return transaction.result
+        self._require_tentative_kv(transaction)
+        if not 0 <= accepted_tokens <= transaction.token_count:
+            raise ValueError(
+                f"accepted token count must be 0..{transaction.token_count}, got {accepted_tokens}"
+            )
+
+        allocated_pages = len(transaction.allocated_tokens) // self.page_size
+        retained_end_page = div_ceil(
+            transaction.start_len + accepted_tokens, self.page_size
+        )
+        retained_pages = max(
+            0, min(allocated_pages, retained_end_page - transaction.first_page)
+        )
+        split = retained_pages * self.page_size
+        released_tokens = transaction.allocated_tokens[split:]
+        if len(released_tokens):
+            first_pos = (transaction.first_page + retained_pages) * self.page_size
+            last_pos = first_pos + len(released_tokens)
+            original_offset = split
+            self.page_table[
+                transaction.table_idx, first_pos:last_pos
+            ].copy_(transaction.original_table[original_offset:])
+            if self.swa_paged:
+                self._free_swa(released_tokens)
+            self._free(released_tokens)
+
+        result = TentativeKVResult(
+            accepted_tokens=accepted_tokens,
+            tentative_tokens=transaction.token_count,
+            retained_pages=retained_pages,
+            released_pages=allocated_pages - retained_pages,
+        )
+        transaction.result = result
+        transaction.active = False
+        if accepted_tokens == 0:
+            transaction.retained_released = True
+            self._unregister_tentative_kv(transaction)
+        return result
+
+    def abort_tentative_kv(
+        self, transaction: TentativeKVTransaction
+    ) -> TentativeKVResult:
+        """Reject the whole suffix. Idempotent after abort or any prior resolution."""
+        if not transaction.active:
+            if transaction.result is None:
+                raise RuntimeError("tentative KV transaction was closed without a result")
+            return transaction.result
+        return self.commit_tentative_kv(transaction, accepted_tokens=0)
+
+    def release_tentative_kv(self, transaction: TentativeKVTransaction) -> None:
+        """Release a previously retained prefix when replay/request cleanup aborts.
+
+        A partial verify closes allocation bookkeeping after trimming its rejected tail, but
+        accepted pages are not request-owned until replay succeeds. This explicit, idempotent
+        release prevents those pages leaking when the request aborts between restore and replay.
+        """
+        if transaction.active:
+            self.abort_tentative_kv(transaction)
+        if transaction.retained_released:
+            return
+        if transaction.adopted:
+            raise RuntimeError("cannot release adopted tentative KV pages")
+        result = transaction.result
+        if result is None:
+            raise RuntimeError("tentative KV transaction has no resolution")
+        retained_count = result.retained_pages * self.page_size
+        retained_tokens = transaction.allocated_tokens[:retained_count]
+        if len(retained_tokens):
+            first_pos = transaction.first_page * self.page_size
+            last_pos = first_pos + retained_count
+            self.page_table[
+                transaction.table_idx, first_pos:last_pos
+            ].copy_(transaction.original_table[:retained_count])
+            if self.swa_paged:
+                self._free_swa(retained_tokens)
+            self._free(retained_tokens)
+        transaction.retained_released = True
+        self._unregister_tentative_kv(transaction)
+
+    def adopt_tentative_kv(self, transaction: TentativeKVTransaction) -> None:
+        """Transfer a resolved accepted prefix to normal request ownership."""
+        if transaction.adopted:
+            return
+        if transaction.active or transaction.result is None:
+            raise RuntimeError("tentative KV must be resolved before adoption")
+        if transaction.retained_released:
+            raise RuntimeError("cannot adopt released tentative KV pages")
+        self._require_tentative_kv(transaction)
+        transaction.adopted = True
+        self._unregister_tentative_kv(transaction)
+
+    def _unregister_tentative_kv(
+        self, transaction: TentativeKVTransaction
+    ) -> None:
+        if (
+            self._tentative_kv_transactions.get(transaction.transaction_id)
+            is transaction
+        ):
+            self._tentative_kv_transactions.pop(transaction.transaction_id)
+            self._tentative_kv_table_idxs.remove(transaction.table_idx)
+
+    def _require_tentative_kv(self, transaction: TentativeKVTransaction) -> None:
+        if (
+            self._tentative_kv_transactions.get(transaction.transaction_id)
+            is not transaction
+        ):
+            raise RuntimeError("TentativeKVTransaction does not belong to this CacheManager")
+
     def cache_req(self, req: Req, *, finished: bool) -> None:
+        if req.table_idx in self._tentative_kv_table_idxs:
+            raise RuntimeError(
+                f"cannot insert prefix with active tentative KV transaction "
+                f"for table row {req.table_idx}"
+            )
         if self.is_swa:
             return self._cache_req_swa(req, finished=finished)
         if self.is_hybrid:
@@ -577,6 +788,8 @@ class CacheManager:
         cache (RadixPrefixCache.reset() is an unimplemented stub) rather than mutating
         the old one.
         """
+        if self._tentative_kv_transactions:
+            raise RuntimeError("cannot rebuild cache with active tentative KV transactions")
         device = page_table.device
         self.device = device
         self.num_pages = num_pages

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import torch
@@ -87,6 +88,41 @@ class Qwen3_5Model(BaseOP):
         x, _ = self.norm.forward_add_residual(x, residual)
         return x
 
+    def forward_with_hidden_capture(
+        self,
+        input_ids: torch.Tensor,
+        *,
+        layer_ids: Sequence[int],
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+        """Run the target while snapshotting requested 0-based layer outputs.
+
+        This is a separate entry point so ordinary forwards retain their exact
+        hot loop with no capture branch, set allocation, or output tuple.
+        """
+
+        layer_ids = tuple(int(layer_id) for layer_id in layer_ids)
+        if len(set(layer_ids)) != len(layer_ids):
+            raise ValueError("hidden capture layer ids must be unique")
+        if tuple(sorted(layer_ids)) != layer_ids:
+            raise ValueError("hidden capture layer ids must be sorted")
+        if any(layer_id < 0 or layer_id >= len(self.layers.op_list) for layer_id in layer_ids):
+            raise ValueError(
+                f"hidden capture layer ids must be in [0, {len(self.layers.op_list)})"
+            )
+        x = self.embed_tokens.forward(input_ids)
+        residual: torch.Tensor | None = None
+        capture_set = set(layer_ids)
+        captured: list[torch.Tensor] = []
+        for layer_id, layer in enumerate(self.layers.op_list):
+            x, residual = layer.forward(x, residual)
+            if layer_id in capture_set:
+                # SGLang maps target id N to the input of layer N+1. FreeToken
+                # carries the previous sublayer output separately from the
+                # residual stream, so the equivalent layer-N output is x+residual.
+                captured.append(x + residual)
+        x, _ = self.norm.forward_add_residual(x, residual)
+        return x, tuple(captured)
+
 
 class Qwen3_5MoEForCausalLM(BaseLLMModel):
     def __init__(self, config: ModelConfig):
@@ -112,6 +148,17 @@ class Qwen3_5MoEForCausalLM(BaseLLMModel):
     def forward(self) -> torch.Tensor:
         output = self.model.forward(get_global_ctx().batch.input_ids)
         return self.lm_head.forward(output)
+
+    def forward_with_hidden_capture(
+        self,
+        *,
+        layer_ids: Sequence[int],
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+        output, captured = self.model.forward_with_hidden_capture(
+            get_global_ctx().batch.input_ids,
+            layer_ids=layer_ids,
+        )
+        return self.lm_head.forward(output), captured
 
 
 __all__ = ["Qwen3_5MoEForCausalLM"]

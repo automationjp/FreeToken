@@ -1,0 +1,76 @@
+{
+  "version": "1.0",
+  "description": "Audit-Driven Development registry. Rules are the living spec.",
+  "rules": [
+    {
+      "id": "audit.git.expected_paths",
+      "description": "Only authorized transactional-state and audit artifacts are modified.",
+      "when": ["pre_loop", "post_change"],
+      "severity": "blocker",
+      "command": "git status --short",
+      "expect": {"exit_code": 0},
+      "artifacts": [],
+      "autofix": null
+    },
+    {
+      "id": "audit.tests.transactional_state",
+      "description": "Transactional request, GDN, target-KV, and batch-phase tests pass.",
+      "when": ["post_change"],
+      "severity": "blocker",
+      "command": "python -m pytest -q tests/scheduler/test_transactional_req.py tests/kvcache/test_linear_state_pool_alloc.py tests/scheduler/test_tentative_kv.py tests/scheduler/test_speculative_transaction.py tests/scheduler/test_batch_phases.py",
+      "expect": {"exit_code": 0},
+      "artifacts": [],
+      "autofix": null
+    },
+    {
+      "id": "audit.compileall",
+      "description": "FreeToken Python sources compile.",
+      "when": ["post_change"],
+      "severity": "blocker",
+      "command": "python -m compileall -q python/freetoken",
+      "expect": {"exit_code": 0},
+      "artifacts": [],
+      "autofix": null
+    },
+    {
+      "id": "audit.tests.dflash2_serving",
+      "description": "DFlash2 serving control, rollback, fallback, streaming, and C8 isolation contracts pass.",
+      "when": ["post_change"],
+      "severity": "blocker",
+      "command": "$env:PYTHONPATH='python'; py -3.11 -m pytest -q tests/scheduler/test_dflash2_serving.py tests/scheduler/test_speculative_transaction.py tests/scheduler/test_tentative_kv.py tests/scheduler/test_transactional_req.py tests/scheduler/test_batch_phases.py tests/scheduler/test_cache_rebuild.py",
+      "expect": {"exit_code": 0},
+      "artifacts": [
+        "project_memory/runlogs/2026-08-30-dflash2-serving-green.log",
+        "project_memory/runlogs/2026-08-30-dflash2-serving-regression.log"
+      ],
+      "autofix": null
+    },
+    {
+      "id": "audit.tests.dflash2_model",
+      "description": "DFlash2 draft forward, target hidden capture, checkpoint coverage, dynamic convolution, and selector oracle tests pass.",
+      "when": ["post_change"],
+      "severity": "blocker",
+      "command": "$env:PYTHONPATH='python'; py -3.11 -m pytest -q tests/speculative",
+      "expect": {"exit_code": 0},
+      "artifacts": [
+        "project_memory/runlogs/2026-08-30-dflash2-forward-red.log",
+        "project_memory/runlogs/2026-08-30-dflash2-speculative-final-green.log",
+        "project_memory/runlogs/2026-08-30-dflash2-checkpoint-header.log",
+        "project_memory/runlogs/2026-08-30-dflash2-public-checkpoint-load.log"
+      ],
+      "autofix": null
+    },
+    {
+      "id": "audit.git.diff_check",
+      "description": "Tracked patch has no whitespace errors.",
+      "when": ["post_change"],
+      "severity": "blocker",
+      "command": "git diff --check",
+      "expect": {"exit_code": 0},
+      "artifacts": [
+        "project_memory/runlogs/2026-08-30-dflash2-serving-diff-check.log"
+      ],
+      "autofix": null
+    }
+  ]
+}

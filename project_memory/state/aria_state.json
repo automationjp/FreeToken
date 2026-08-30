@@ -1,0 +1,49 @@
+{
+  "version": "1.0",
+  "loop_id": 3,
+  "stage": "complete",
+  "repo": {
+    "root": "F:/github/FreeToken",
+    "branch": "feature/dflash2-qwen38",
+    "target_branch": "main"
+  },
+  "change_context": {
+    "change_type": "feature",
+    "diff_size": 1700,
+    "touches_dependency_manifest": false
+  },
+  "ckogate": {
+    "profile_id": "cko-dm-impl:profile.standard_pr",
+    "overlays": [
+      "cko-dm-impl:overlay.large_change"
+    ],
+    "applied_checks": [
+      "cko-dm-impl:check_build_passes",
+      "cko-dm-impl:check_functionality_correctness",
+      "cko-dm-impl:check_error_handling",
+      "cko-dm-impl:check_static_analysis_clean",
+      "cko-dm-impl:check.pr_description_complete",
+      "cko-dm-impl:check_small_changes",
+      "cko-dm-impl:check_design_trace_link_present"
+    ]
+  },
+  "last_run": {
+    "runlog_path": "project_memory/runlogs/2026-08-30-dflash2-speculative-final-green.log",
+    "audit_report_path": "project_memory/audit/reports/2026-08-30-dflash2-model-integration-audit.md",
+    "result": "pass"
+  },
+  "open_issues": [
+    "Local CUDA toolkit 13.1 does not match Torch CUDA 12.8 for one unrelated BSA JIT test.",
+    "pytest-cov instrumentation triggers a local Torch duplicate-docstring import error; normal pytest is green.",
+    "Production scheduler adapters and CLI/config wiring remain intentionally unconnected.",
+    "DFlash2 optimized GPU context-KV insertion, paged/SWA attention, and TP target-head top-k remain unconnected."
+  ],
+  "assumptions": [
+    "The concurrent agent owns models/dflash2 and speculative verification paths.",
+    "Serving configuration capacity_reserve is a non-negative admission headroom value."
+  ],
+  "timestamps": {
+    "created_at": "2026-08-30T10:02:00+09:00",
+    "updated_at": "2026-08-30T18:34:00+09:00"
+  }
+}

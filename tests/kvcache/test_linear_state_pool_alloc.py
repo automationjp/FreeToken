@@ -64,6 +64,87 @@ def test_copy_from_snapshot():
     assert torch.equal(pool.recurrent_states[:, dst], pool.recurrent_states[:, src])
 
 
+@pytest.mark.parametrize(
+    ("accepted", "replay_required"),
+    [(1, True), (4, True), (8, False)],
+)
+def test_verification_transaction_accept_lengths_restore_or_commit(
+    accepted: int, replay_required: bool
+):
+    pool = _pool(num_slots=8)
+    live = pool.alloc(1)[0]
+    pool.conv_states[:, live].fill_(1)
+    pool.recurrent_states[:, live].fill_(2)
+    free_before = pool.num_free_slots
+
+    txn = pool.begin_transaction(live)
+    assert txn.scratch_slot != live
+    assert pool.num_free_slots == free_before - 1
+
+    # The tentative target verify mutates live GDN state.
+    pool.conv_states[:, live].fill_(10 + accepted)
+    pool.recurrent_states[:, live].fill_(20 + accepted)
+    result = pool.resolve_transaction(txn, accepted_tokens=accepted, verified_tokens=8)
+
+    assert result.accepted_tokens == accepted
+    assert result.replay_required is replay_required
+    assert pool.num_free_slots == free_before
+    if replay_required:
+        assert torch.all(pool.conv_states[:, live] == 1)
+        assert torch.all(pool.recurrent_states[:, live] == 2)
+    else:
+        assert torch.all(pool.conv_states[:, live] == 18)
+        assert torch.all(pool.recurrent_states[:, live] == 28)
+
+
+def test_verification_transaction_abort_and_release_are_idempotent():
+    pool = _pool(num_slots=8)
+    live = pool.alloc(1)[0]
+    pool.conv_states[:, live].fill_(3)
+    pool.recurrent_states[:, live].fill_(4)
+    free_before = pool.num_free_slots
+    txn = pool.begin_transaction(live)
+
+    pool.conv_states[:, live].fill_(30)
+    pool.recurrent_states[:, live].fill_(40)
+    pool.abort_transaction(txn)
+    assert torch.all(pool.conv_states[:, live] == 3)
+    assert torch.all(pool.recurrent_states[:, live] == 4)
+    assert pool.num_free_slots == free_before
+
+    pool.release_transaction(txn)
+    pool.abort_transaction(txn)
+    assert pool.num_free_slots == free_before
+
+
+def test_verification_transactions_allocate_distinct_per_request_scratch():
+    pool = _pool(num_slots=8)
+    live_a, live_b = pool.alloc(2)
+    txn_a = pool.begin_transaction(live_a)
+    txn_b = pool.begin_transaction(live_b)
+
+    assert txn_a.scratch_slot != txn_b.scratch_slot
+    assert {txn_a.live_slot, txn_b.live_slot} == {live_a, live_b}
+
+    pool.release_transaction(txn_a)
+    pool.release_transaction(txn_b)
+
+
+def test_verification_snapshot_failure_returns_scratch(monkeypatch):
+    pool = _pool(num_slots=8)
+    live = pool.alloc(1)[0]
+    free_before = pool.num_free_slots
+
+    def fail_copy(_src, _dst):
+        raise RuntimeError("copy failed")
+
+    monkeypatch.setattr(pool, "copy_from", fail_copy)
+    with pytest.raises(RuntimeError, match="copy failed"):
+        pool.begin_transaction(live)
+
+    assert pool.num_free_slots == free_before
+
+
 if __name__ == "__main__":
     test_alloc_free_roundtrip()
     test_alloc_exhaustion_raises()

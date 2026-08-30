@@ -70,6 +70,11 @@ class Req:
         self.device_len = len(self.input_ids)
         self.max_device_len = len(self.input_ids) + self.output_len
         assert 0 <= self.cached_len < self.device_len <= self.max_device_len
+        # Host-visible token length. Tentative speculative tokens live in the same fixed buffer
+        # but stay hidden from input_ids until every state transaction has committed.
+        self._committed_len = self.device_len
+        self._tentative_len = self.device_len
+        self._tentative_base_len: int | None = None
         self._alloc_ids_buf()
 
     def _alloc_ids_buf(self) -> None:
@@ -90,11 +95,89 @@ class Req:
         self.device_len += 1
 
     def append_host(self, next_token: torch.Tensor) -> None:
-        n = self.input_ids.numel()
+        if self._tentative_base_len is not None:
+            raise RuntimeError("cannot append_host while a tentative token transaction is active")
+        n = self._committed_len
         m = n + next_token.numel()
         assert m <= self.max_device_len
         self._ids_buf[n:m] = next_token
         self.input_ids = self._ids_buf[:m]
+        self._committed_len = m
+        self._tentative_len = m
+
+    @property
+    def committed_len(self) -> int:
+        """Number of host-visible tokens. Existing decode appends commit one token at a time."""
+        return self._committed_len
+
+    @property
+    def tentative_len(self) -> int:
+        """End of the staged speculative block, or committed_len when no transaction is active."""
+        return self._tentative_len
+
+    @property
+    def tentative_input_ids(self) -> torch.Tensor:
+        """Committed tokens plus the private tentative suffix used by draft/verify batches."""
+        return self._ids_buf[: self._tentative_len]
+
+    def stage_tentative(self, tokens: torch.Tensor) -> None:
+        """Stage one DFlash-sized block without exposing it to the output/token stream.
+
+        The milestone deliberately supports only 1..8 tokens. All validation precedes the
+        buffer write, so a rejected stage leaves committed and tentative lengths unchanged.
+        """
+        if self._tentative_base_len is not None:
+            raise RuntimeError("a tentative token transaction is already active")
+        if not tokens.is_cpu or tokens.ndim != 1:
+            raise ValueError("tentative tokens must be a 1-D CPU tensor")
+        count = int(tokens.numel())
+        if not 1 <= count <= 8:
+            raise ValueError(f"tentative token count must be 1..8, got {count}")
+        if tokens.dtype != self._ids_buf.dtype:
+            raise ValueError(
+                f"tentative token dtype {tokens.dtype} != request dtype {self._ids_buf.dtype}"
+            )
+        end = self._committed_len + count
+        if end > self.max_device_len:
+            raise ValueError(
+                f"tentative block ends at {end}, beyond request capacity {self.max_device_len}"
+            )
+        self._ids_buf[self._committed_len : end] = tokens
+        self._tentative_base_len = self._committed_len
+        self._tentative_len = end
+
+    def commit_tentative(self, accepted_tokens: int) -> torch.Tensor:
+        """Atomically commit state/token lengths and expose an accepted 1..8-token prefix.
+
+        Callers may invoke this only after target KV and every recurrent/draft state has reached
+        the same accepted boundary. ``device_len`` retains the legacy one-token lookahead where
+        output budget remains, so complete_one/append_host continue unchanged.
+        """
+        if self._tentative_base_len is None:
+            raise RuntimeError("no tentative token transaction is active")
+        staged = self._tentative_len - self._tentative_base_len
+        if not 1 <= accepted_tokens <= staged:
+            raise ValueError(
+                f"accepted token count must be 1..{staged}, got {accepted_tokens}"
+            )
+        start = self._tentative_base_len
+        end = start + accepted_tokens
+        accepted = self._ids_buf[start:end].clone()
+        self.cached_len = end
+        self.device_len = min(end + 1, self.max_device_len)
+        self._committed_len = end
+        self._tentative_len = end
+        self._tentative_base_len = None
+        self.input_ids = self._ids_buf[:end]
+        return accepted
+
+    def abort_tentative(self) -> None:
+        """Discard a staged suffix. Idempotent for abort/error cleanup."""
+        if self._tentative_base_len is None:
+            return
+        self._tentative_len = self._committed_len
+        self._tentative_base_len = None
+        self.input_ids = self._ids_buf[: self._committed_len]
 
     @property
     def can_decode(self) -> bool:
@@ -112,7 +195,7 @@ class Req:
 @dataclass
 class Batch:
     reqs: List[Req]
-    phase: Literal["prefill", "decode"]
+    phase: Literal["prefill", "decode", "draft", "verify", "replay"]
     # these fields should be set by scheduler
     input_ids: torch.Tensor = field(init=False)
     positions: torch.Tensor = field(init=False)
@@ -154,6 +237,18 @@ class Batch:
     @property
     def is_decode(self) -> bool:
         return self.phase == "decode"
+
+    @property
+    def is_draft(self) -> bool:
+        return self.phase == "draft"
+
+    @property
+    def is_verify(self) -> bool:
+        return self.phase == "verify"
+
+    @property
+    def is_replay(self) -> bool:
+        return self.phase == "replay"
 
     @property
     def size(self) -> int:

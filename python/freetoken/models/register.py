@@ -65,6 +65,13 @@ _MODEL_REGISTRY: dict[str, ModelSpec] = {
         "freetoken.models.qwen3_5_moe",
         "Qwen3_5MoEForCausalLM",
     ),
+    # DFlash2 Qwen3.8 draft checkpoint. This registration currently resolves a
+    # load-only topology whose forward fails explicitly until speculative
+    # scheduler/KV/GDN integration lands.
+    "DFlash2DraftModel": ModelSpec(
+        "freetoken.models.dflash2",
+        "DFlash2DraftModel",
+    ),
     # Muse-Glimmer-30B (model_type muse_glimmer): multimodal wrapper config (text tower in
     # text_config, weights under model.language_model.); served text-only. Dense gated GQA
     # with a [SWA x3, full] pattern -- full layers are NoPE -- weightless qk norms, centered
